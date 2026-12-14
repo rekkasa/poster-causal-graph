@@ -1,0 +1,96 @@
+# CausalGraph and omopsim demonstration: conversation overview
+
+## Context and goal
+
+The discussion builds on `001-exploratory.qmd`. The goal is a simple, but not
+simplistic, R demonstration of CausalGraph using simulated OMOP data from
+omopsimR, with a view to submission as an abstract to the OHDSI Europe
+Symposium. The immediate aim is to define an appropriate causal graph, not to
+run the entire study.
+
+The demonstration will use `renv`. CausalGraph must come **only** from
+`rekkasa/CausalGraph` branch `experiment/caugi-engine`, not `main`. For
+reproducibility, pin a verified commit on that branch. At the time of the
+discussion, its head was `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`;
+verify the chosen commit and dependency installation when implementing.
+
+## Proposed example
+
+The user agreed to start with the existing omopsim benchmark comparison:
+celecoxib versus non-selective NSAIDs for gastrointestinal bleeding, among
+eligible osteoarthritis patients initiating a study NSAID. A diclofenac-only
+comparison remains a possible later adaptation. The existing class comparator
+includes diclofenac, naproxen and ibuprofen.
+
+Represent the comparison as a single treatment-choice node—celecoxib versus
+non-selective NSAID initiation—and a subsequent GI-bleed outcome. A 365-day
+horizon was suggested for discussion, not agreed as a final protocol.
+Eligibility, washout, treatment strategy and follow-up still need to be
+specified. The existing cohort definitions are starting points, not proof
+that a both-class new-user washout or other desired design is implemented.
+
+## Main design insight
+
+The user observed that the simulator's risk factors and confounding
+mechanisms are inspectable and asked whether the demonstration should use
+that knowledge. The answer was yes: derive a reference graph from the selected
+omopsim data-generating process (DGP), then simplify it deliberately for
+presentation rather than starting from an arbitrary clinical sketch.
+
+The suggested demonstration has one simulator-informed causal model viewed
+under two availability assumptions:
+
+1. **Oracle-informed view:** include the relevant variables and causal
+   relationships from the selected simulator version and configuration, and
+   explore adjustment candidates if relevant latent quantities are treated
+   as available. This is a conceptual view, not an assertion that all
+   quantities can be represented as ordinary OMOP phenotypes.
+2. **OMOP-observed view:** retain the causal assumptions but mark variables
+   unavailable in the ordinary CDM as unobserved, distinguishing underlying
+   clinical states from recorded diagnoses where needed. Examine whether an
+   observed adjustment set exists.
+
+The exact adjustment results remain to be verified using the constructed graph.
+The demonstration should show how knowing the DGP differs from having adequate
+measurements, without claiming that the graph or package alone proves
+identification or phenotype validity.
+
+## Mechanisms and qualifications to investigate
+
+- The inspected omopsim treatment-choice kernel includes age, prior ulcer,
+  hypertension, coronary disease, provider preference and latent factors.
+  The GI-bleed hazard includes age, ulcer, latent factors, NSAID exposure,
+  anticoagulation and PPI use. Trace upstream dependencies, timing and the
+  selected configuration before finalizing edges.
+- A risk factor is not necessarily a confounder; a treatment predictor is not
+  automatically a confounder. Do not add direct arrows solely because they
+  are clinically plausible.
+- PPI co-prescribing around initiation needs particular temporal scrutiny;
+  do not assume it is a baseline confounder for a total-effect graph.
+- The simulator separates latent biology from imperfect healthcare
+  observation. Some latent information is available in separate oracle
+  outputs but not in the ordinary OMOP CDM.
+- Eligibility, observed new-user selection, observation and competing death
+  may affect interpretation. A compact baseline-treatment DAG is not a
+  complete longitudinal model.
+- CausalGraph's branch supports unobserved roles and named adjustment
+  strategies; unavailable strategies and valid empty sets are different.
+  The package records assumptions rather than establishing their correctness.
+
+## Next steps discussed
+
+1. Pin the omopsim version and configuration and define the target question,
+   index date, eligibility and follow-up.
+2. Prepare a candidate node table covering timing and CDM versus oracle
+   availability.
+3. Trace the relevant simulator code and prepare an evidence-backed edge
+   table, separating direct implementation evidence from simplifying
+   assumptions.
+4. Construct and inspect the oracle-informed and OMOP-observed views using
+   the specified CausalGraph branch. Present a compact figure while retaining
+   the detailed rationale.
+
+The primary abstract framing remains open: whether to emphasize adjustment
+under the known DGP, or the change from oracle knowledge to OMOP-observed
+data. Cohort execution, effect estimation and oracle comparisons are outside
+the current graph-definition phase.

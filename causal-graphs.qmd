@@ -1,0 +1,648 @@
+---
+title: "A simulator-informed causal graph for celecoxib versus non-selective NSAIDs and GI bleeding"
+subtitle: "Oracle-informed and OMOP-observed availability views"
+date: "2026-12-14"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    fig-align: center
+    table-of-contents-expand: true
+execute:
+  echo: false
+  warning: false
+  message: false
+  fig-format: png
+---
+
+```{css, echo=FALSE}
+.table-small {
+  font-size: 0.72rem;
+}
+.table-small th,
+.table-small td {
+  padding: 0.20rem 0.35rem;
+  vertical-align: top;
+}
+.callout-note {
+  border-left: 0.25rem solid #1f77b4;
+  padding-left: 0.75rem;
+}
+```
+
+```{r}
+#| label: setup
+#| dev: ragg_png
+#| include: false
+
+source("R/define_causal_graphs.R")
+
+# Keep the rendering backends explicit for renv dependency discovery.
+stopifnot(
+  is.function(ragg::agg_png),
+  is.function(svglite::svglite)
+)
+
+spec <- read_graph_spec("graph")
+oracle_graph <- build_causal_graph(spec, "oracle")
+omop_graph <- build_causal_graph(spec, "omop")
+oracle_adjustment <- summarise_adjustment(oracle_graph, spec)
+omop_adjustment <- summarise_adjustment(omop_graph, spec)
+
+compact_oracle <- build_causal_graph(spec, "oracle", compact = TRUE)
+compact_omop <- build_causal_graph(spec, "omop", compact = TRUE)
+
+node_display <- data.frame(
+  Node = spec$nodes$node,
+  Layer = spec$nodes$layer,
+  Timing = spec$nodes$timing,
+  Role = spec$nodes$role,
+  `CDM field` = ifelse(is.na(spec$nodes$cdm_field), "none", "present"),
+  `Oracle access` = spec$nodes$oracle_access,
+  `Baseline` = ifelse(spec$nodes$baseline_candidate, "yes", "no"),
+  `Compact` = ifelse(spec$nodes$show_compact, "yes", "no"),
+  `Concept (domain)` = ifelse(
+    is.na(spec$nodes$concept_id),
+    "none",
+    sprintf("%d (%s)", spec$nodes$concept_id, spec$nodes$domain)
+  ),
+  `Source locator` = spec$nodes$source_ref,
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+)
+
+edge_display <- data.frame(
+  Cause = spec$edges$cause,
+  Effect = spec$edges$effect,
+  Basis = spec$edges$basis,
+  `Source locator` = spec$edges$source_ref,
+  Rationale = spec$edges$rationale,
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+)
+
+format_adjustment <- function(result) {
+  entries <- vapply(
+    seq_len(nrow(result)),
+    function(i) {
+      if (result$status[[i]] == "unavailable") {
+        return(paste0("Unavailable: ", result$reason[[i]]))
+      }
+      nodes <- result$nodes[[i]]
+      if (length(nodes) == 0L) {
+        return("{}")
+      }
+      paste0("{", paste(nodes, collapse = ", "), "}")
+    },
+    character(1)
+  )
+  data.frame(
+    Strategy = result$strategy,
+    Status = result$status,
+    `Set or status` = entries,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+}
+
+oracle_adjustment_display <- format_adjustment(oracle_adjustment)
+omop_adjustment_display <- format_adjustment(omop_adjustment)
+
+compact_unavailable <- function(graph, view) {
+  roles <- graph$roles()
+  nodes <- roles$node[roles$role == "unobserved"]
+  if (view == "oracle") {
+    return(nodes)
+  }
+  nodes
+}
+
+oracle_compact_unavailable <- compact_unavailable(compact_oracle, "oracle")
+omop_compact_unavailable <- compact_unavailable(compact_omop, "omop")
+```
+
+## Scope and question
+
+This document fixes the causal graph for a single active-comparator
+new-user question: at a recorded initiation of an osteoarthritis (OA)
+NSAID, compare **celecoxib** with the pooled **non-selective NSAID class**
+of diclofenac, naproxen and ibuprofen, and follow GI hemorrhage for 365
+days. The comparison is class-level. The simulator's ingredient assignment
+within the non-selective class is retained but is not a target contrast.
+
+The graph is derived from the selected data-generating process (DGP) of
+`egillax/omopsim` at the pinned revision, not from a clinical sketch. Two
+availability views share one structural exposure and one structural
+outcome:
+
+- the **oracle-informed** view treats exact simulator state as available
+  under the stated access assumptions; and
+- the **general-practice OMOP-observed** view keeps the same causal
+  assumptions but marks constructs without a CDM field as unobserved.
+
+This is a graph-definition deliverable. Cohort generation, phenotype
+validation, model fitting, effect estimation and comparison with the
+oracle effect estimate are outside this document.
+
+## Study definition used by the graph
+
+| Item | Definition |
+|---|---|
+| Exposure | One initiation choice: celecoxib versus the pooled non-selective class of diclofenac, naproxen and ibuprofen. No ingredient-specific contrast. |
+| Structural index | The simulator's scheduled NSAID start in adults with OA, following Layer 1 OA recognition and retained only if the person survives to initiation. OA recognition is not a CDM diagnosis record. |
+| Recorded entry | First eligible recorded study-drug start per person. At a candidate date: age >= 18; OA recorded strictly before the date; continuous observation over the preceding 365 days and the index date; no recorded exposure to either arm in the preceding 365 days, including an exposure that starts earlier and continues into the interval; and no same-day start in both arms. Same-day records in one arm do not create multiple entries. The candidate date must lie in `[calendar start, calendar end - 365]`. |
+| Follow-up | Days 1--365 inclusive after the index. The initial choice is followed through persistence, stopping and later use. There is no requirement to be observed or alive throughout follow-up. |
+| Structural outcome | First retained true GI hemorrhage on days 1--365 at the structural index. Death competes with the event: scheduled bleed dates are retained only when onset is at or before the stored death date. Index-day bleeding is not the outcome. |
+| Recorded counterpart | First qualifying GI-bleed code on days 1--365 at the recorded index, subject to capture and coding lag. A missing code after loss of observation does not establish that no true event occurred. |
+
+The washout is the calendar interval `[index - 365, index - 1]`. An
+exposure that begins before the interval and is recorded as continuing into
+it counts as prior exposure. The existing ATLAS JSONs use the first
+exposure within each arm and 365 days of prior observation, but they have no
+explicit OA inclusion rule and no both-arm exclusion. They are used below
+only to check concepts and benchmark intent; they are not implementations of
+the recorded entry rule.
+
+Two implications are deliberately retained in the graph. First, a prior
+GI-bleed history is not an exclusion, and the outcome is the first bleed in
+the window, which can be recurrent. Second, a recorded diagnosis before the
+recorded index is not automatically a pre-choice covariate when the
+structural and recorded indices differ.
+
+## Simulator configuration and source pins
+
+The simulator inputs were frozen in `graph/omopsim-spec.json` with the
+pinned simulator's `Simulation.to_spec_json()`. That call canonicalises and
+validates the specification through the native schema validator without
+generating patients. The selected configuration is:
+
+- `omopsim` `6705c783f294bec274325bd7cc76474c6d104ab4`, DGP v3;
+- `Population(n = 10000, calendar = ("2016-01-01", "2024-12-31"))`;
+- seed 42 and CDM v5.4;
+- bundled `Vocab.core()`;
+- `ClinicalModel.general_population(unmeasured_confounding = 0.5)`;
+- `SiteProfile.preset("gp")` with default GP registration, discharge lag,
+  ascertainment and loss of observation; the optional coding-noise and
+  day-zero leakage knobs are off; and
+- no pathway overrides, custom drug effects, custom TCOs or clinical or
+  calendar shocks.
+
+The resolved clinical `overrides` array is empty, so no pathway override
+supersedes the 0.5 unmeasured-confounding scale. The committed JSON has
+SHA-256 `r spec$spec_sha256`. The R graph workflow only reads this file; it
+does not load `omopsimR`, Python or a data connection.
+
+The CausalGraph source is `rekkasa/CausalGraph`, branch
+`experiment/caugi-engine`, at resolved commit
+`a478b92e06af0ebaca03e4f1c4754281b8fb54a4`, with CRAN `caugi` 1.4.0. The
+test entry point checks the provenance recorded in the loaded package's
+`DESCRIPTION`, not only a version string.
+
+### Treatment product anchors
+
+The core generator emits one primary dispensing product per study ingredient.
+The bundled core vocabulary confirms that each product is a standard clinical
+drug whose `drug_strength.ingredient_concept_id` and `concept_ancestor` entry
+point to the ingredient below. The ingredient, not the product, is the stable
+class key. The pooled exposure still has no single standard concept anchor;
+the recorded arm is a separate protocol node.
+
+```{r}
+#| label: tbl-treatment-anchors
+#| dev: ragg_png
+#| results: asis
+
+treatment_anchors <- data.frame(
+  Agent = c(
+    "Celecoxib", "Diclofenac", "Naproxen", "Ibuprofen", "Omeprazole"
+  ),
+  `Ingredient concept` = c(1118084L, 1124300L, 1115008L, 1177480L, 923645L),
+  `Simulator dispensing product` = c(
+    19029025L, 40162359L, 19019273L, 19019072L, 19019418L
+  ),
+  `Graph role` = c(
+    "Exposure arm", "Pooled non-selective arm", "Pooled non-selective arm",
+    "Pooled non-selective arm", "Active PPI"
+  ),
+  check.names = FALSE
+)
+knitr::kable(
+  treatment_anchors,
+  format = "html",
+  caption = "Verified ingredient and primary dispensing-product anchors from the bundled core vocabulary and rust/src/biology.rs:103-106. Product rows can vary in an external vocabulary; the ingredient is the class key.",
+  table.attr = "class=table-small"
+)
+```
+
+## Construct inventory
+
+Each row is one graph key. `layer` distinguishes simulator biology
+(`structural`), CDM recording (`recorded`), and study-defined derivation
+(`protocol`). `timing` distinguishes fixed and pre-choice states from index,
+trajectory, follow-up and derived quantities. A baseline candidate is
+eligible only when it is fixed or pre-choice; this restriction is enforced
+by the reader.
+
+```{r}
+#| label: tbl-node-inventory
+#| dev: ragg_png
+#| results: asis
+
+knitr::kable(
+  node_display,
+  format = "html",
+  caption = "Node inventory in construction order. Oracle access is cdm, export, internal or unavailable; a CDM field means the exact construct as defined is available in the CDM, not that every person has a measured value.",
+  table.attr = "class=table-small"
+)
+```
+
+The `r sum(is.na(spec$nodes$cdm_field))` nodes with no direct CDM field are not missing measurements in the
+ordinary sense. They are quantities that the simulator defines exactly but
+the GP CDM does not carry: demographics such as the latent deprivation score;
+the five multimorbidity factors; both explicit unmeasured confounders;
+provider preference scores; scheduled treatment windows; the planned loss
+date; and the pre-death-truncation bleed schedule. `export` nodes are
+exact fields or derivations from `oracle_person`, `oracle_disease_onset` or
+`oracle_treatment`. `internal` nodes are well-defined simulator states that
+the conceptual oracle view assumes available but that are not one exported
+column. `unavailable` nodes are grouped constructs with no single exact
+simulator field; the only such node is the grouped mortality co-driver.
+
+## Causal evidence
+
+Every edge carries a basis and a locator at the pinned revision. `dgp` means
+the dependency is read directly in the selected generator or lens. `summary`
+means an explicitly compressed trajectory or grouped dependency. `protocol`
+means a study-defined derivation. The source locators are line ranges and
+symbols at the pinned commits, not at `main`.
+
+```{r}
+#| label: tbl-edge-evidence
+#| dev: ragg_png
+#| results: asis
+
+knitr::kable(
+  edge_display,
+  format = "html",
+  caption = "Ordered causal and derivation edges. The rationale records direction, time order and any config gate; all edges are active in the selected spec.",
+  table.attr = "class=table-small"
+)
+```
+
+## Availability views and the two indices
+
+The two full graphs have identical node keys, edges, evidence and endpoint
+roles. They differ only in observability roles:
+
+- In the **OMOP** view, every construct whose exact value has no CDM field
+  is marked `unobserved`. That includes the structural endpoints themselves,
+  because the pooled treatment choice and the retained true-bleed event are
+  not ordinary CDM phenotypes. Recorded counterparts remain visible as
+  separate nodes; a recorded proxy never replaces an endpoint.
+- In the **oracle** view, a node is marked `unobserved` only when its
+  declared access is `unavailable`. Export and internal constructs are
+  conceptually available. The only unavailable node is the grouped
+  mortality co-driver.
+
+```{r}
+#| label: tbl-availability
+#| dev: ragg_png
+#| results: asis
+
+availability <- data.frame(
+  View = c("Oracle-informed", "OMOP-observed"),
+  Nodes = c(nrow(oracle_graph$constructs()), nrow(omop_graph$constructs())),
+  Edges = c(nrow(oracle_graph$edges()), nrow(omop_graph$edges())),
+  Unobserved = c(
+    sum(oracle_graph$roles()$role == "unobserved"),
+    sum(omop_graph$roles()$role == "unobserved")
+  ),
+  check.names = FALSE
+)
+knitr::kable(
+  availability,
+  format = "html",
+  caption = "Full-graph size and unobserved-node counts.",
+  table.attr = "class=table-small"
+)
+```
+
+The index distinction is visible in the graph itself. `Scheduled NSAID start`
+is the simulator's pre-truncation initiation. `Retained structural index` is
+that start after the death filter. `Recorded index and arm` is built from
+recorded drug and OA histories and observation spells. The recorded index is
+not a child of the retained index and is not treated as a perfect proxy for
+it.
+
+## Compact display graphs
+
+The compact graphs use the same induced topology, node order, plotting seed
+and figure dimensions. They are display-only: no shortcut arrows are added.
+Nodes not selected by `show_compact` are omitted from the figure but remain
+in the full evidence table. The package's endpoint colour priority is
+exposure, then outcome, then unobserved; a latent endpoint can therefore
+still appear in exposure or outcome colour.
+
+```{r}
+#| label: fig-compact-oracle
+#| dev: ragg_png
+#| fig-width: 14
+#| fig-height: 9
+#| fig-cap: "Compact oracle-informed view. Nodes are displayed with the same induced topology as the OMOP panel. The two explicit latent common causes are the plain nodes labelled Unmeasured frailty and severity (u_unobs) and Unmeasured GI and pain propensity (u_unobs_3) near the left of the panel. Grey is the unobserved role; in this view no compact node is unavailable. Endpoint colour priority may override the unobserved colour for the exposure and outcome endpoints."
+
+set.seed(20241214)
+CausalGraph::plotCausalGraph(compact_oracle)
+```
+
+```{r}
+#| label: fig-compact-omop
+#| dev: ragg_png
+#| fig-width: 14
+#| fig-height: 9
+#| fig-cap: "Compact OMOP-observed view. Nodes are displayed with the same induced topology as the oracle panel. Grey marks constructs with no exact CDM field, including both explicit latent common causes and both structural endpoints. The recorded index and recorded outcome remain visible as separate nodes. Endpoint colour priority may override the unobserved colour for the exposure and outcome endpoints."
+
+set.seed(20241214)
+CausalGraph::plotCausalGraph(compact_omop)
+```
+
+```{r}
+#| label: tbl-compact-unavailable
+#| dev: ragg_png
+#| results: asis
+
+compact_unavailable_display <- data.frame(
+  View = c(
+    rep("Oracle-informed", max(1L, length(oracle_compact_unavailable))),
+    rep("OMOP-observed", max(1L, length(omop_compact_unavailable)))
+  ),
+  Node = c(
+    if (length(oracle_compact_unavailable)) oracle_compact_unavailable else "none",
+    if (length(omop_compact_unavailable)) omop_compact_unavailable else "none"
+  ),
+  check.names = FALSE
+)
+knitr::kable(
+  compact_unavailable_display,
+  format = "html",
+  caption = "Compact nodes unavailable in each view. Availability is asserted from the same spec as the full graph; the figure itself does not change the assertion.",
+  table.attr = "class=table-small"
+)
+```
+
+The compact figures mark both explicit latent common causes, the choice,
+active NSAID class, retained NSAID treatment history, scheduled bleeds, true
+death, retained bleeds, the retained structural index, recorded index and arm,
+recorded bleed dates and both outcome constructs. They omit the five multimorbidity factors, the
+chronic disease kernels, PPI and anticoagulation nodes, death co-drivers and
+the other recorded histories. Those omissions do not remove their edges from
+the full graph or from the adjustment diagnostic.
+
+## Adjustment diagnostic
+
+`summarise_adjustment()` deep-clones the full graph, applies a
+**baseline-only restriction** on the clone, and calls the pinned engine with
+`type = "all"`. The restriction marks every non-endpoint node that is not a
+baseline candidate as `unobserved` for the query. This is not a change to
+the display graph's availability assertions and it does not condition on
+recorded entry. The recorded inclusion indicator is never set as `selected`,
+and no returned set is saved with `setAdjusted()`.
+
+The engine's three strategies are `optimal`, `parents` and `backdoor`. A
+`NULL` node set with a reason means unavailable. `character(0)` with no
+reason is a valid empty set. The backdoor strategy is the constrained
+strategy and can find an allowable separator even when the native
+`optimal` or `parents` candidate is disallowed.
+
+```{r}
+#| label: tbl-adjustment-oracle
+#| dev: ragg_png
+#| results: asis
+
+knitr::kable(
+  oracle_adjustment_display,
+  format = "html",
+  caption = "Adjustment diagnostic in the oracle-informed full graph. {} is a valid empty set; Unavailable means no allowed set was returned.",
+  table.attr = "class=table-small"
+)
+```
+
+```{r}
+#| label: tbl-adjustment-omop
+#| dev: ragg_png
+#| results: asis
+
+knitr::kable(
+  omop_adjustment_display,
+  format = "html",
+  caption = "Adjustment diagnostic in the OMOP-observed full graph under the baseline-only mask. The direct latent path remains open, so the backdoor strategy is unavailable.",
+  table.attr = "class=table-small"
+)
+```
+
+In the oracle view the engine finds an allowable backdoor separator. In the
+OMOP view the backdoor strategy returns `Unavailable` with its reason
+retained. This is the expected asymmetry: availability of a separator is a
+statement about the declared graph and its role constraints, not evidence
+that an observed-data estimation is identified with error-prone endpoints or
+in the recorded eligible sample.
+
+## What the diagnostic does and does not show
+
+The diagnostic is an availability-only comparison on the structural
+question. It does not estimate an effect and it does not validate a
+phenotype. It does not transport the structural contrast to the recorded
+eligible cohort, and it does not condition on recorded entry or on the
+recorded inclusion indicator. Merely placing recorded entry in the DAG does
+not condition on it.
+
+A useful hand check is the explicit path
+
+```text
+NSAID choice <- u_unobs_3 -> Scheduled GI bleeds
+             -> Retained GI bleeds -> True GI bleed within 365 days
+```
+
+`u_unobs_3` is the exported GI/pain confounder. `Scheduled GI bleeds` is a
+post-choice descendant and is ineligible for baseline adjustment; the
+retained bleed and outcome nodes are likewise post-choice. In the OMOP view
+`u_unobs_3` and the interior nodes are unobserved or ineligible, so the path
+remains open even if a recorded ulcer or another chronic diagnosis is
+available. In the oracle view the confounder is available under the declared
+access assumptions, and the engine can find an allowable separator.
+
+The graph also keeps a second explicit latent common cause, `u_unobs`
+(frailty and severity), separate from `u_unobs_3`. They are not the same
+quantity and must not be collapsed. Neither is the copied `provider_iv`
+column or any of `u1` through `u5`.
+
+## Evidence audit notes
+
+**Time indexing.** The pre-choice nodes are read at or before the scheduled
+start. The structural age is derived from true birth date and the scheduled
+start; this avoids a loop from age at start into OA onset and back into the
+schedule. Chronic disease kernels use age and the relevant multimorbidity
+factors upstream of choice. Post-choice ulcer onset and active ulcer are
+separate nodes; post-choice ulcer never feeds the original choice or the PPI
+co-start draw. The `Scheduled GI bleeds` node is a proposed pre-death
+schedule, not an event after death.
+
+**GP recording.** Observation spells begin at registration and end at
+administrative loss, true death or calendar end. The GP lens applies event
+ascertainment and, for inpatient events, a discharge coding lag before the
+recorded date. A delayed letter arriving after the end of observation is not
+received. A recorded bleed therefore can be absent after loss of observation
+even when a true bleed occurred. Recorded histories are calendar-dated and
+sit outside the baseline mask; a diagnosis recorded before the recorded index
+is not automatically pre-choice when the structural and recorded indices
+differ.
+
+**Selection.** The recorded entry rule is a protocol derivation from
+recorded drugs, OA, person and observation. It is represented by
+`Recorded index and arm` and `Recorded inclusion indicator`, but neither is
+used as a selection-conditioning node or a baseline covariate in the
+diagnostic. The full graph retains people with prior GI bleeding; prior
+hemorrhage is distinct from prior peptic ulcer. The recurrent bleed process
+uses a 45-day refractory gap and a three-event cap; that timing dependence is
+represented as a summary edge from prior bleed history to the scheduled
+bleed process.
+
+**Competing mortality.** Death is a child of the scheduled bleed process
+through the post-bleed mortality modifier. Both the retained structural
+index and the retained bleed set are children of true death. The retained
+GI-bleed endpoint is not fed back into the death node, and no node conditions
+on surviving to day 365. The structural outcome is therefore a
+competing-risk endpoint, not a complete-follow-up endpoint.
+
+**Disabled mechanisms at the pin.** Chronic recognition lag is zero, so
+recognition equals onset for the chronic conditions used here.
+Misclassification, reverse miscoding, day-zero outcome leakage and lookback
+truncation are off. Drug-utilization switching, nonlinear lab-coupled
+hazards, SCCS and causal-scenario effects are disabled. No pathway override
+changes the 0.5 unmeasured-confounding scale. These are selected-spec facts,
+not permanent properties of the simulator.
+
+**Grouped drivers and omissions.** Dyslipidaemia and type 2 diabetes enter the
+pre-choice CAD kernel with the same state-dependent form and are grouped as
+`Metabolic comorbidity history`. CHF, malignancy, dementia, CKD, AMI, stroke,
+sepsis and COVID-19 contribute time-varying mortality modifiers and are
+grouped as `Other mortality co-drivers`; none is a choice parent or a direct
+GI-bleed-hazard input. Post-choice hypertension and CAD are not modelled as
+separate nodes because they do not enter the GI-bleed hazard; their mortality
+contributions are inside the grouped mortality node. Stroke and the
+anticoagulation-to-stroke pathway are outside this outcome question. The
+exact active treatment states are structural; CDM `drug_exposure` is a
+separate recorded proxy, not a substitute for the exact window.
+
+**Rejected candidate arrows.** The graph deliberately omits several
+clinically tempting arrows: hypertension or CAD directly into the GI-bleed
+hazard, because neither appears in `gi_bleed_annual_rate`; any arrow from
+choice to the PPI co-start or active PPI, because `p_ppi_fn` depends only on
+age and prior ulcer; any arrow from post-choice ulcer back to choice or the
+PPI draw; any arrow from the retained bleed endpoint back to true death, which
+would reverse the competing-risk construction; arrows between the five
+multimorbidity factors based only on residual correlation, because their
+dependence is represented by the shared copula innovation; direct arrows from
+recorded diagnoses or recorded provider ID into the structural choice, because
+those proxies are not the exact pre-choice states; arrows from active NSAID,
+PPI or anticoagulation to death, because the selected mortality modifiers do
+not include those treatments; and treatment-switch nodes, because drug
+utilization is disabled.
+
+**Departures from a fully time-indexed DAG.** The pre-choice HTN-to-CAD and
+metabolic-to-CAD edges compress onset order into a history-by-choice state.
+Active ulcer is a union of pre-choice and post-choice onsets. Prior
+GI-bleed history to scheduled bleeds compresses the recurrent process and its
+refractory gap. The mortality co-drivers are grouped. Recorded histories are
+calendar-dated rather than index-relative summaries. The event order that
+matters for the target contrast is nevertheless explicit: scheduled start
+precedes choice, choice precedes active class, active class precedes scheduled
+bleeds, and true death truncates both the retained index and the retained
+bleeds.
+
+**What was not done.** The graph is not accepted through
+`validateCausalGraph()`, because that check asks for phenotype bindings and
+recorded adjustment choices needed for downstream execution. No phenotype was
+bound, no cohort was generated, no model was fitted and no oracle effect
+estimate was compared. No adjustment set was saved and no covariate was
+forced with `setAdjusted()`.
+
+## Reproducibility
+
+The project is a standalone R demonstration with an `renv` lockfile. The
+render and the checks use the same source file and the same committed spec.
+To recreate the environment from a clean project library:
+
+```bash
+renv::restore()
+```
+
+The initial lockfile assumes R 4.6.1. `caugi` 1.4.0 is a source build with a
+Rust extension; a clean restore needs Cargo, Rust >= 1.80 and `xz`. The
+CausalGraph GitHub binary is resolved from the lockfile's recorded owner,
+repository and `RemoteSha`. The package provenance is checked at the loaded
+namespace path by `build_causal_graph()`, `summarise_adjustment()` and the
+test entry point.
+
+The canonical simulator specification was produced with the pinned Python
+package and no data generation:
+
+```python
+from omopsim import Population, Simulation
+from omopsim.clinical import ClinicalModel
+from omopsim.site import SiteProfile
+from omopsim.vocab import Vocab
+
+sim = Simulation(
+    population=Population(n=10_000, calendar=("2016-01-01", "2024-12-31")),
+    clinical=ClinicalModel.general_population(unmeasured_confounding=0.5),
+    site=SiteProfile.preset("gp"),
+    vocab=Vocab.core(),
+    cdm_version="5.4",
+    dgp_version=3,
+    seed=42,
+)
+open("graph/omopsim-spec.json", "w", encoding="utf-8").write(sim.to_spec_json())
+```
+
+The committed file's SHA-256 is recorded in the simulator section above and is
+returned by `read_graph_spec()`. The graph source and the
+simulator source are pinned by full commit; the source locators in the tables
+are ranges at those commits.
+
+Render and check from the restored project root:
+
+```bash
+Rscript tests/check-causal-graphs.R
+quarto render causal-graphs.qmd
+```
+
+```{r}
+#| label: session-info
+#| dev: ragg_png
+#| results: asis
+
+session <- utils::sessionInfo()
+package_versions <- vapply(
+  c("CausalGraph", "caugi", "jsonlite", "openssl", "knitr", "rmarkdown"),
+  function(package) {
+    if (requireNamespace(package, quietly = TRUE)) {
+      as.character(utils::packageVersion(package))
+    } else {
+      "not installed"
+    }
+  },
+  character(1)
+)
+knitr::kable(
+  data.frame(
+    Package = names(package_versions),
+    Version = unname(package_versions),
+    check.names = FALSE
+  ),
+  format = "html",
+  caption = "Loaded package versions. CausalGraph provenance is checked separately.",
+  table.attr = "class=table-small"
+)
+```

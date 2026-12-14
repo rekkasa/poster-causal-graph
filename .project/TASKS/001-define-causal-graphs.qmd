@@ -1,0 +1,408 @@
+# Code implementation plan: define the NSAID causal graphs
+
+## Overview
+
+Define a simulator-informed DAG for celecoxib versus non-selective NSAID
+initiation and subsequent gastrointestinal (GI) bleeding. Build two
+`CausalGraph` objects from one evidence-backed node and edge specification:
+an **oracle-informed** view and a **general-practice OMOP-observed** view.
+Use R and `renv` for construction and graph inspection, and Quarto to show
+the two views alongside the study definition and evidence.
+
+The deliverables are the graph definitions, a compact figure, and a
+read-only graph adjustment diagnostic. Cohort generation or execution,
+phenotype validation, fitting models, estimating effects, and comparisons
+with oracle effect estimates are outside this task.
+
+## Study definition
+
+| Item | Definition for this graph |
+|---|---|
+| Exposure | A single choice at initiation: celecoxib versus the pooled non-selective class of diclofenac, naproxen, and ibuprofen. Preserve the simulator's within-class assignment; do not make ingredient-specific comparisons. |
+| Structural index | The simulator's NSAID start in adults with osteoarthritis (OA), scheduled following Layer 1 OA recognition and retained if the person survives to initiation. Layer 1 recognition is not an OMOP diagnosis record. The structural graph is anchored to this start. |
+| Recorded entry | First eligible recorded study-drug start per person. At the candidate date, require age ≥18, an OA diagnosis recorded strictly before the date, observation spanning the preceding 365 days and the index date without a gap, and no recorded exposure to **either** arm overlapping those 365 days. Exclude a same-day start in both arms. Same-day records within one arm do not create multiple entries. |
+| Follow-up | Days 1–365 inclusive after index. Follow the initial choice through natural persistence, stopping, and any subsequent use. For either index require a date from calendar start through calendar end minus 365 days, inclusive. There is no entry requirement to be observed or alive during follow-up. |
+| Structural outcome | First true GI hemorrhage in the window at the structural index. Death competes with the event: the generator retains event dates at or before the stored death date. Exclude index-day bleeding from the outcome while retaining its consequences for later events where the code does so. |
+| Recorded counterpart | First qualifying GI-bleed code on days 1–365 at the recorded index, subject to capture and coding lag. A missing code after loss of observation does not establish that no true event occurred. |
+
+For the washout, use calendar days `[index - 365, index - 1]`; an exposure
+starting before the interval but recorded as continuing into it counts.
+The existing ATLAS JSONs use first exposure within each arm and 365 days of
+prior observation. They have no explicit OA inclusion rule or both-arm
+exclusion; use them to check concepts and benchmark intent, rather than as
+implementations of recorded entry.
+
+## Assumptions
+
+- Retain people with a history of GI bleeding. The outcome is the first
+  bleed **in the window**, and can be recurrent. Prior hemorrhage history
+  is distinct from prior peptic ulcer.
+- Both views query the same structural exposure and outcome, with a
+  separate recorded entry process and separate measurement nodes. The
+  adjustment diagnostic is about baseline adjustment for the structural
+  question. Merely putting recorded entry in the DAG does not condition
+  on it or justify transport to the recorded eligible cohort.
+- Use the general-population DGP with the unmodified `gp` registration
+  lens and explicit unmeasured-confounding scale `0.5`. Reuse the benchmark
+  comparison, but do not use its `causal_gp` simulation spec, which sets
+  that scale to zero. Model default GP ascertainment, discharge lag and
+  loss of observation; the optional coding-noise and day-zero leakage
+  knobs stay off.
+- The reference is a targeted DAG of the relevant simulator mechanisms.
+  Represent time-varying courses when their timing matters; document any
+  grouped drivers and omissions. Keep both hidden common causes separate
+  and visible in the reference and the figure.
+
+## Language and stack
+
+- **R:** 4.6.1 for the initial lockfile, matching the local and upstream
+  graph environments. Use base `data.frame`s, `snake_case` for local code,
+  named arguments, namespace-qualified package calls and
+  `stop(..., call. = FALSE)` for validation errors.
+- **CausalGraph:** only `rekkasa/CausalGraph`, branch
+  `experiment/caugi-engine`, at
+  [`a478b92e06af0ebaca03e4f1c4754281b8fb54a4`][causalgraph-pin].
+  The branch API and SHA were checked when planning; clean installation
+  is an implementation check. Use CRAN `caugi` 1.4.0, as in the branch's
+  lockfile (Cargo, Rust ≥1.80 and `xz` for a source build).
+- **Simulator source:** `egillax/omopsim` at
+  [`6705c783f294bec274325bd7cc76474c6d104ab4`][omopsim-pin],
+  DGP v3; the future R integration is `r/omopsimR` at that same revision.
+  This phase only needs the source and validated configuration, so the R
+  graph workflow does not load `omopsimR`, Python or a data connection.
+- **Other tooling:** `renv`, Quarto with `knitr`/`rmarkdown`, and
+  `jsonlite` for the config and `openssl` for its file SHA-256. Use
+  CausalGraph's existing construction, native-DAG and plot APIs.
+
+## File layout
+
+```text
+.Rprofile                      (new; renv bootstrap)
+renv/activate.R                (new; generated)
+renv/settings.json             (new; generated)
+renv/.gitignore                (new; generated)
+renv.lock                      (new; generated)
+graph/omopsim-spec.json         (new)
+graph/nodes.csv                 (new)
+graph/edges.csv                 (new)
+R/define_causal_graphs.R       (new)
+causal-graphs.qmd               (new)
+tests/check-causal-graphs.R     (new)
+```
+
+This is a standalone R demo. The sourced functions do not need package
+scaffolding, NAMESPACE exports or roxygen-generated files.
+
+## Module specs
+
+### `.Rprofile`, `renv/`, `renv.lock` — New
+
+**Responsibility:** reproducibly install the graph and rendering environment.
+
+1. Initialize a bare `renv` project. Confirm the full SHA above is the
+   head of, or reachable from, the named CausalGraph branch before
+   installing the GitHub package by full SHA with `renv::install()`.
+   Record the repo, branch provenance and resolved SHA in `causal-graphs.qmd`.
+2. Install CRAN `caugi` 1.4.0 and the rendering/config packages. Snapshot
+   `CausalGraph`, `caugi`, `jsonlite`, `openssl`, `knitr`, `rmarkdown` and
+   `renv` with their transitive dependencies once the scripts and report
+   are in place. Include the rendering packages even if source discovery
+   misses those invoked by Quarto.
+3. Check `renv.lock` records the CausalGraph GitHub owner, repository and
+   `RemoteSha`. Restore in a clean project library and check the package
+   actually loaded from that library has the same remote provenance.
+   The test entry point checks the loaded package, not just its version
+   string. Include any source build requirements in the report's run
+   instructions.
+
+### `graph/omopsim-spec.json` — New
+
+**Responsibility:** freeze the simulator inputs used to decide which
+mechanisms and arrows are active.
+
+Use the pinned simulator's `Simulation.to_spec_json()` once to export and
+validate canonical JSON; it uses the native schema validator without
+generating patients. Use `Population` with 10,000 persons and an
+inclusive simulation calendar of 2016-01-01 to 2024-12-31. Set seed 42 on
+`Simulation`, CDM 5.4, bundled `Vocab.core()`, DGP v3,
+`ClinicalModel.general_population(unmeasured_confounding = 0.5)`, and
+`SiteProfile.preset("gp")`, with remaining settings at the pinned defaults.
+Do not add pathway overrides, custom drug effects, or clinical/calendar
+shocks. Verify the resolved config, including no pathway override
+superseding the 0.5 setting. The report records the generation recipe and
+the SHA-256 of the committed file bytes; the R graph workflow just reads
+the file.
+
+### `graph/nodes.csv` — New
+
+**Responsibility:** define the stable constructs and their timing and
+availability. Use one UTF-8 CSV row per node, in construction order.
+
+| Column(s) | Type and contract |
+|---|---|
+| `node` | `character`; short, unique display name and graph key. No leading/trailing whitespace or `__` (the package's pair-key delimiter). |
+| `layer` | `character`; `structural`, `recorded`, or `protocol`. |
+| `timing`, `definition` | `character`; timing is one of `fixed`, `pre_choice`, `index`, `trajectory`, `follow_up`, `derived`. Define the actual date reference and any same-day ordering in `definition`. `pre_choice` can include a same-day state read before assignment by the simulator. |
+| `role` | `character`; `exposure` for `NSAID choice`, `outcome` for `True GI bleed within 365 days`, `none` otherwise. |
+| `cdm_field` | `character` or `NA`; CDM table/field(s) from which this **exact construct as defined** is available. For a coded proxy, describe its own derivation. A value in a CDM column does not mean every person has a measured value. |
+| `oracle_access`, `oracle_source` | `character`; use `cdm` if `cdm_field` is present, otherwise `export` for exact oracle fields or a derivation from them, `internal` for a well-defined simulator state only assumed available in the conceptual view, or `unavailable`. `oracle_source` gives columns or code locator for `export`/`internal`; otherwise `NA`. |
+| `baseline_candidate`, `show_compact` | `logical`; the former is `TRUE` only for fixed/pre-choice covariates that can be used in the structural diagnostic, the latter selects nodes for the compact figure. |
+| `concept_id`, `domain` | `integer`, `character`; nullable OMOP metadata. Supply a verified single standard concept and matching domain; leave the pooled treatment-choice and purely structural quantities without a standalone OMOP anchor. |
+| `source_ref` | `character`; pinned code path plus symbol or line range, or the relevant study-definition rule for protocol-derived nodes. |
+
+Start the inventory from the blocks below. In the availability audit,
+use `rust/src/writer.rs` (`schema_oracle_person`, `schema_oracle_disease_onset`,
+`schema_oracle_treatment`) **and** the writer/lens logic that populates them.
+In particular, `oracle_person.u_unobs`, `oracle_person.u_unobs_3`,
+`oracle_person.u1` through `u5`, and `oracle_person.provider_iv` are different
+quantities. Check the coverage of realized treatment and bleed dates in
+the corresponding oracle tables before calling a derived construct
+`export`. Pre-truncation schedules and other intermediate states require
+`internal` access. A true pre-choice state constructed from oracle onset
+and treatment dates is distinct from a diagnosis recorded before the
+CDM index.
+
+Use `rust/src/biology.rs` concept constants and the core vocabulary to
+verify intended anchors. The benchmark ingredients are celecoxib `1118084`,
+diclofenac `1124300`, naproxen `1115008`, and ibuprofen `1177480`; the GI
+hemorrhage and OA anchors are `192671` and `80180`. Document the ingredient
+list on the relevant construct. Verify how those ingredients relate to
+the recorded product concepts; for example, the celecoxib primary
+dispensing in the core generator uses product `19029025`. The anchors
+document the intended constructs without binding or running a phenotype.
+
+### `graph/edges.csv` — New
+
+**Responsibility:** record causal and derivation arrows with evidence at
+the chosen simulator revision. Use one UTF-8 CSV row per ordered pair.
+
+- `cause`, `effect` (`character`): exact `node` keys from `nodes.csv`.
+- `basis` (`character`): `dgp` for a dependency directly read in the
+  selected generator/lens, `summary` for an explicitly compressed
+  trajectory or grouped dependency, `protocol` for a study-defined
+  derivation.
+- `source_ref` (`character`): pinned path and symbol or line range for a
+  `dgp`/`summary` edge; multiple locators separated by `; `. Use a named
+  rule from Study definition for a `protocol` edge.
+- `rationale` (`character`): direction, time order, and any config gate or
+  simplification. Add only edges active in the selected spec.
+
+**Trace order and required mechanism blocks**
+
+| Block | Required graph content and source checks |
+|---|---|
+| OA and index | Trace OA onset/recognition into `Scheduled NSAID start` in `biology.rs::simulate_latent_person` (especially the OA and NSAID blocks around lines 849–869 and 1456–1547). At the selected default the extra chronic recognition lag is off. Use birth date/age trajectory upstream and derive age at scheduled start, avoiding a loop from that age into OA onset and back to the schedule. The retained start equals the scheduled start when retained by the death filter; it is absent otherwise. Only the scheduled start feeds choice inputs. |
+| Choice at index | Direct parents from `hazards.rs::p_celecoxib_fn_v3`: age at start, true ulcer, HTN and CAD states read at start, NSAID provider preference, `u_unobs` and `u_unobs_3` (Rust `u_unobs_4[0]` and `[2]`). Check the nonzero pathway-specific scale. Do not equate recorded provider ID with the preference score or assume the preference is a usable instrument in the recorded cohort. |
+| Common upstream causes | Follow the age/sex/deprivation and shared copula inputs to the relevant latent multimorbidity scores and the age- and state-dependent OA, ulcer, HTN and CAD histories. Read `biology.rs` around lines 594–663 and the named disease-rate functions in `hazards.rs`. Include shared innovations where they induce dependence; do not orient arrows between scores just because they are correlated. Include intermediate common-cause paths (for example true HTN into CAD or treatments via the relevant kernel), without inventing HTN/CAD arrows directly into the GI hazard. |
+| Active treatment, PPI, anticoagulation | `NSAID choice` and the scheduled start/stop window feed `Active NSAID class`. Trace adherence into the stop schedule. The separate `PPI co-start` draw takes age and prior ulcer **at initiation**; that draw and the shared start/stop window feed active PPI. Keep the class and the common window separate to avoid creating a spurious choice-to-PPI path. Trace AFib recognition, the anticoagulation decision inputs and adherence into active anticoagulation; its start can be on either side of NSAID initiation. Co-start and post- or mixed-time active treatment nodes are ineligible for baseline adjustment. See `p_ppi_fn`, `p_afib_treat_fn`, the two stop-rate functions and their callers. |
+| GI-bleed schedule | Read `gi_bleed_annual_rate`, `gi_bleed_unobs_extra_v3`, the acuity functions, and the interval construction around `biology.rs` lines 2112–2193. Include age over follow-up, ulcer onset/active ulcer (including onset after choice), `u5`, `u2`, both unmeasured confounders, active NSAID class, PPI, anticoagulation and the relevant acuity state. Preserve recurrent bleed history via the simulator's gap and cap; do not mix it with baseline ulcer or let post-choice ulcer influence the original treatment draw. |
+| Death and true outcome | Represent `Scheduled GI bleeds → True death` because bleed times enter mortality modifiers. Both feed `Retained GI bleeds`, and those dates plus the latent index define `True GI bleed within 365 days`. Trace the mortality baseline inputs and relevant co-drivers (`death_linear_predictor` and `biology.rs` stages 5–6); group other mortality histories only with an explicit summary rationale. The schedule represents proposed event times before death truncation, not an event after death. Keep the retained endpoint from feeding back into the same death node; do not condition on surviving to day 365. |
+| CDM recording and entry | Trace `rust/src/lens.rs::sample_observation_periods`, `sample_v3_ltfu_planned_end`, and condition/dispensing projection. Include underlying state → recorded counterpart, and the relevant capture parents: registration/loss, death ending observation, ascertainment and GP discharge lag. The default loss process uses frailty (`u5`) and deprivation; outpatient chronic ascertainment also uses care seeking. Retained treatment history and observation feed recorded drug history. Use recorded histories of ulcer, HTN, CAD and OA as separate nodes from the true states. Form `Recorded index and arm` from recorded drug and OA histories, birth date/age inputs and observation spells: evaluate rules at each candidate date, then take the first eligible start. Its existence gives the recorded inclusion indicator. Recorded bleed dates derive from retained bleeds and capture; `Recorded GI bleed within 365 days` takes these dates and the recorded index as inputs. |
+
+For the longitudinal blocks, distinguish **the timing of a hazard input**
+from **the simulator's order of generating whole trajectories**. For
+example, a trajectory can supply ulcer status at choice and also supply
+different ulcer status later. Use calendar-dated recorded histories
+upstream of recorded entry and evaluate the history through the required
+date in the entry rule; an index-relative summary cannot be a parent
+of the index it uses. A variable recorded before the CDM index is not
+automatically pre-choice when the indices differ. Keep those proxies
+outside the baseline mask unless they demonstrably predate latent choice.
+Document departures from a fully time-indexed DAG, rejected candidate
+arrows and disabled mechanisms in the report.
+
+### `R/define_causal_graphs.R` — New
+
+**Responsibility:** read, validate and build the two role views, and query
+the pinned engine using the full DAG. All functions are project entry
+points or local helpers; sourcing the file has no execution side effects.
+
+#### `read_graph_spec(graph_dir = "graph")`
+
+- **Args:** `graph_dir` (`character` scalar), a directory containing the
+  JSON and two CSV files.
+- **Returns:** `list(nodes, edges, simulator_spec, spec_sha256)`. The first
+  two are ordered `data.frame`s with the schemas above; `simulator_spec`
+  is the parsed JSON named `list`; `spec_sha256` is a `character` scalar
+  in lowercase hexadecimal.
+- **Errors and pseudocode:**
+  1. Read the JSON as a named list and both CSVs as character columns
+     without repairing names. Check the exact column sets; convert the
+     integer and `TRUE`/`FALSE` columns explicitly, with `NA` reserved
+     for the nullable fields. Stop on missing files, bad columns or
+     malformed values, naming the file and offending field or key.
+  2. Require the pinned DGP and config choices above, one exposure and
+     one outcome at the expected keys, and coherent time/access metadata.
+     Require CDM fields and `cdm` access together, field/code locators for
+     oracle exports/internal states, and a concept ID and domain together
+     when present. Reject an endpoint or a variable with timing other than
+     `fixed`/`pre_choice` marked as a baseline candidate.
+  3. Reject unknown endpoints, duplicate ordered pairs and self-loops.
+     Require an evidence locator and rationale on every edge and prohibit
+     non-pre-choice parents of `NSAID choice`. Leave acyclicity checking
+     to the full-graph builder.
+
+#### `build_causal_graph(spec, view, compact = FALSE)`
+
+- **Args:** `spec` (validated `list` as above), `view` (`character` scalar,
+  exactly `"oracle"` or `"omop"`), `compact` (`logical` scalar).
+- **Returns:** a fresh `CausalGraph` R6 object. The full graphs have identical
+  node keys, edges, evidence and exposure/outcome roles. Observability
+  roles are the only causal-role difference.
+- **Errors and pseudocode:**
+  1. Load and check the installed CausalGraph repo/SHA at the actual loaded
+     namespace path. Fail with the expected pin if provenance is missing
+     or wrong. Reject invalid arguments.
+  2. For `compact = TRUE`, use the induced subgraph of `show_compact`
+     nodes; keep both endpoints and the chain from choice to true outcome.
+     Add no shortcut arrows. The compact graphs are only for display.
+  3. Call `CausalGraph::emptyCausalGraph()`. Add nodes in CSV order with
+     `addNode()` and optional anchor metadata. Add edges one at a time
+     with `addCausal()`, passing `basis`, `source_ref`, and `rationale`
+     together as the `evidence` string. If a cycle is rejected, report
+     the offending pair with evidence context.
+  4. Use `setExposure()` and `setOutcome()` on the shared endpoints. In
+     the OMOP view use `setUnobserved()` for every construct whose exact
+     value has no `cdm_field`; in the oracle view use it only for
+     `oracle_access = "unavailable"`. `internal` nodes are conceptually
+     available in the latter and their table rows state what that assumes.
+     Keep unavailable endpoints in the graph and mark them under both
+     relevant roles; a recorded proxy never replaces an endpoint.
+  5. Verify the resulting native graph is a DAG using `caugi::is_dag()`
+     on `$caugiGraph()` with forced checking. Build each view separately
+     because graph mutations are by reference. Do not use
+     `validateCausalGraph()` as the acceptance gate: it asks for bindings
+     and recorded adjustment choices needed for downstream execution.
+
+#### `summarise_adjustment(graph, spec)`
+
+- **Args:** `graph` (full `CausalGraph` from the builder), `spec` (the
+  corresponding validated `list`).
+- **Returns:** one row per strategy in a `data.frame`: `strategy`
+  (`character`), `status` (`"available"`, `"empty"`, or `"unavailable"`),
+  `nodes` (list-column of `character` vectors or `NULL`), `reason`
+  (`character`, `NA` on success).
+- **Errors and pseudocode:**
+  1. Check that the input matches the full node/edge topology and endpoint
+     pair. Deep-clone it. For the query only, mark any non-endpoint nodes
+     ineligible as baseline candidates as `unobserved` on the clone if
+     not already so. This is a restriction on adjustment, not a change
+     to the display graph's availability assertions.
+  2. Call `CausalGraph::getAdjustmentSets()` on the clone with `type = "all"`.
+     Read the single `<exposure>__<outcome>` entry and its `optimal`, `parents`
+     and `backdoor` results. A `NULL` `nodes` field with a reason means
+     unavailable; `character(0)` with a `NULL` reason means a valid empty
+     set. Fail on malformed results and preserve engine errors as errors.
+  3. Check returned nodes are allowed in that query and report them
+     without saving a set or forcing any covariate via `setAdjusted()`.
+     Do not set `selected` on the recorded inclusion indicator. Neither
+     view here runs selection-conditioned identification.
+
+Use the constrained `backdoor` result to discuss existence of an allowed
+separator on the specified DAG; `parents` or `optimal` alone can fail
+without exhausting allowed sets. Independently trace
+`NSAID choice ← u_unobs_3 → Scheduled GI bleeds → Retained GI bleeds →
+True GI bleed within 365 days`: the interior nodes are unavailable or
+ineligible for baseline adjustment in OMOP. Expect this path to remain
+open there, even if a recorded ulcer or chronic diagnosis is available.
+In the oracle view the seven pre-choice parents should be available under
+the declared access assumptions. Check that the engine finds an allowed
+separator; treat a mismatch with the hand-checked paths and availability
+as an issue to investigate. Do not hard-code a particular returned set
+or interpret the contrast as identification with error-prone measured
+endpoints, in the recorded eligible sample, or under a different simulator
+spec.
+
+### `causal-graphs.qmd` — New
+
+**Responsibility:** give a reproducible R entry point and readable scientific
+record. Render to HTML from the root with `quarto render causal-graphs.qmd`
+after `renv::restore()`.
+
+1. State the two indices, eligibility, timing, chosen simulator config
+   and source revisions. Explain which inputs are oracle exports versus
+   conceptually available internals.
+2. Source `R/define_causal_graphs.R`, read the spec once, and build each
+   full graph. Print the node inventory, evidence table and the adjustment
+   diagnostic for both. In that table display `{}` for a valid empty set
+   and `Unavailable: <reason>` for unavailable.
+3. Build and plot two compact views using `CausalGraph::plotCausalGraph()`,
+   the same induced topology, node order, figure dimensions and plotting
+   seed. Mark the two explicit latent common causes, choice, active NSAID
+   class, scheduled bleeds, true death, retained bleeds, the retained
+   structural index, recorded index and arm, recorded bleed dates, and
+   both outcome constructs for display.
+   Use a caption that explains omitted nodes and the package's endpoint
+   color priority (latent endpoints may still appear in exposure/outcome
+   colors); list which compact nodes are unavailable in each view.
+4. Explain the distinction between the diagnostic and evidence of
+   identification. Include the evidence audit notes on timing, GP
+   recording, selection and competing mortality. Keep the figure and
+   tables generated from the same data, with no handwritten second DAG.
+
+### `tests/check-causal-graphs.R` — New
+
+**Responsibility:** protect the availability-only comparison and the
+empty/unavailable contract. Run with `Rscript tests/check-causal-graphs.R`
+from the restored project root, without a CDM.
+
+- Check the loaded package provenance, exact graph keys, edge/evidence
+  equality and acyclicity across full views. The OMOP unobserved roles
+  must include both explicit confounders and match `cdm_field` availability.
+  The oracle flags must match the declared oracle access. Apply the
+  diagnostic and verify both source graphs and their roles remain unchanged.
+- Check the exact seven choice parents (including both confounders), the
+  PPI sibling draw and shared stop, the separate true/recorded outcome
+  and index, and the death-truncation path. Check `backdoor` gives an
+  allowable separator in the oracle view and is unavailable under the
+  OMOP baseline mask, where the direct latent path is open. Check compact
+  construction preserves the endpoints and uses a strict subset of the
+  full edges.
+- Exercise three hand-checkable cases through the diagnostic with the
+  same endpoint names and in-memory specs: common cause available
+  (a nonempty set), same cause hidden (unavailable, reason retained),
+  and only a treatment-to-outcome arrow (empty valid set). Also exercise
+  a malformed edge table with an unknown key and a cyclic graph; both
+  must fail rather than yield partial graphs.
+
+## Data flow
+
+```text
+pinned omopsim code + canonical config + study definition
+                          ↓ source audit
+                   node and edge tables
+                          ↓ read_graph_spec()
+                      validated spec
+                ┌─────────┴─────────┐
+                ↓                   ↓
+          oracle full DAG      OMOP full DAG
+                ↓                   ↓
+        baseline-only graph diagnostics (on clones)
+
+validated spec + compact node flags → plot-only DAGs → Quarto figure
+```
+
+## Execution checklist
+
+1. [ ] Verify the two upstream pins and restore/install the graph and
+   rendering dependencies in a bare `renv` project.
+2. [ ] Export the canonical JSON without data generation; check which
+   mechanisms and capture settings are active at the pin.
+3. [ ] Write `graph/nodes.csv`; check the structural and recorded indices,
+   timing, core concept metadata and exact availability against source.
+4. [ ] Write `graph/edges.csv` by tracing each required mechanism block.
+   Check every edge's reference, direction and timing, including PPI and
+   mortality; record omitted paths and inactive mechanisms for the report.
+5. [ ] Implement and document the spec reader/validation and full builder.
+   Construct the two graphs in a clean R session; compare topology and roles.
+6. [ ] Implement compact subgraph construction and baseline-only diagnostic.
+   Check the hidden path by inspection and verify the engine's results.
+7. [ ] Add and run the graph checks, including independent builds and the
+   empty-versus-unavailable cases.
+8. [ ] Render the Quarto walkthrough, inspect both panels and tables, and
+   reconcile any discrepancy with the pinned source or the stated scope.
+9. [ ] Snapshot `renv`; repeat the R checks and render after a clean restore
+   and verify the rendered provenance.
+
+[causalgraph-pin]: https://github.com/rekkasa/CausalGraph/tree/a478b92e06af0ebaca03e4f1c4754281b8fb54a4
+[omopsim-pin]: https://github.com/egillax/omopsim/tree/6705c783f294bec274325bd7cc76474c6d104ab4

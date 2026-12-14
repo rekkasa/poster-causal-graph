@@ -1,0 +1,257 @@
+---
+title: "NSAID causal graph project overview"
+format:
+  html:
+    toc: true
+---
+
+## Start here
+
+This standalone R project defines and inspects a simulator-informed causal
+graph for celecoxib versus a pooled non-selective NSAID class and subsequent
+gastrointestinal bleeding. It is intended for researchers and maintainers
+examining how adjustment changes when exact simulator constructs are replaced
+by ordinary OMOP availability.
+
+The project is **not an R package**: it has no `DESCRIPTION`, `NAMESPACE`,
+package exports, or registered methods. Source
+[`R/define_causal_graphs.R`](../R/define_causal_graphs.R), read the committed
+specification, build an oracle or OMOP view, and query the adjustment diagnostic.
+[`causal-graphs.qmd`](../causal-graphs.qmd) is the scientific report.
+The project does not generate cohorts, validate phenotypes, fit models, or
+estimate effects.
+
+## How it works
+
+1. [`graph/omopsim-spec.json`](../graph/omopsim-spec.json) freezes the
+   canonical simulator configuration. [`graph/nodes.csv`](../graph/nodes.csv)
+   and [`graph/edges.csv`](../graph/edges.csv) contain the ordered graph
+   constructs, availability assertions, arrows, and evidence.
+2. `read_graph_spec()` reads and validates all three files and hashes the
+   JSON bytes. It returns `nodes`, `edges`, `simulator_spec`, and
+   `spec_sha256`.
+3. `build_causal_graph()` checks the provenance of the **loaded**
+   `CausalGraph` namespace and builds a fresh mutable R6 graph. The oracle and
+   OMOP views share topology and endpoints but differ in unobserved roles.
+   The compact option selects an induced display subgraph, not shortcuts.
+4. `summarise_adjustment()` checks full topology and endpoint roles, clones the
+   graph, masks ineligible non-endpoint nodes, and asks the pinned engine for
+   `optimal`, `parents`, and `backdoor` strategies. Its data frame distinguishes
+   an available set, a valid empty set, and an unavailable set with a reason.
+   It does not save an adjustment or select the recorded inclusion indicator.
+5. [`tests/check-causal-graphs.R`](../tests/check-causal-graphs.R) checks
+   provenance, topology, roles, mechanism paths, diagnostics, and failures.
+
+The lockfile pins R 4.6.1, CRAN `caugi` 1.4.0, and
+`rekkasa/CausalGraph` at `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`.
+The simulator source is `egillax/omopsim` at
+`6705c783f294bec274325bd7cc76474c6d104ab4`. The graph workflow reads the
+frozen JSON; it does not load Python, `omopsimR`, or a database.
+Restore the project with `renv::restore()` before running examples.
+
+## Design decisions
+
+- Both views ask the same structural question. Recorded entry, recorded
+  diagnoses, and the recorded outcome remain separate constructs rather than
+  replacing exact structural endpoints. Adding recorded entry does not
+  condition on it or establish transportability.
+- True death truncates the scheduled index and bleed histories; the outcome
+  is the first retained true bleed on days 1–365. Surviving through day 365
+  is not an eligibility requirement.
+- Two distinct hidden common causes, `u_unobs` and `u_unobs_3`, remain
+  explicit. The OMOP baseline-only diagnostic cannot block the direct
+  `u_unobs_3` path; the conceptual oracle view can use its declared
+  simulator access.
+- The PPI co-start is a sibling draw, not a consequence of NSAID class choice.
+  Scheduled windows and time-varying active treatments are distinct.
+- The figure is an induced subset for display. Inference uses the full graph;
+  neither the graph nor its adjustment output validates a phenotype or proves
+  identification in the recorded eligible sample.
+
+The study definition, detailed evidence, grouped mechanisms, and limitations
+are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The implementation
+plan is in
+[`TASKS/001-define-causal-graphs.qmd`](TASKS/001-define-causal-graphs.qmd).
+
+## Symbol inventory
+
+The table inventories named definitions in the project source. Visibility is
+conventional: project entry points are sourced functions, not package exports;
+dot-prefixed helpers are implementation details. There are no project-defined
+S3, S4, or R6 classes or method registrations. The graphs returned by the
+builder are instances of the dependency's `CausalGraph` R6 class.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `read_graph_spec` | Project entry point | Read and validate graph files | `graph_dir = "graph"` | Validated list and SHA-256; reads files, errors on invalid input | `R/define_causal_graphs.R` |
+| `validate_graph_spec` | Project entry point | Validate in-memory graph tables and configuration | `nodes`, `edges`, `simulator_spec`; optional label strings | Invisibly `TRUE`, or error | `R/define_causal_graphs.R` |
+| `build_causal_graph` | Project entry point | Build a view and check its DAG | Validated `spec`, `view`, `compact = FALSE` | Fresh `CausalGraph` R6 object; checks loaded package provenance | `R/define_causal_graphs.R` |
+| `summarise_adjustment` | Project entry point | Query baseline-only adjustment without modifying the source graph | Full `graph`, matching `spec` | Three-row strategy data frame with list-column and reasons | `R/define_causal_graphs.R` |
+| `.abort` | Internal helper | Emit formatted validation errors | Message and formatting arguments | Stops without call in error | `R/define_causal_graphs.R` |
+| `.sha256_file` | Internal helper | Hash committed specification bytes | File path | Lowercase character hash; reads file | `R/define_causal_graphs.R` |
+| `.read_graph_csv` | Internal helper | Read exact CSV schema | Path, expected columns, label | Character data frame or error | `R/define_causal_graphs.R` |
+| `.coerce_integer_column` | Internal helper | Parse nullable positive concept IDs | Values, field, label | Integer vector or error | `R/define_causal_graphs.R` |
+| `.coerce_logical_column` | Internal helper | Parse explicit logical fields | Values, field, label | Logical vector or error | `R/define_causal_graphs.R` |
+| `.empty_to_na` | Internal helper | Normalize blank strings | Character vector | Character vector | `R/define_causal_graphs.R` |
+| `.coerce_nodes` | Internal helper | Convert and normalize node fields | Character node table and label | Typed data frame | `R/define_causal_graphs.R` |
+| `.coerce_edges` | Internal helper | Normalize edge fields | Character edge table and label | Data frame | `R/define_causal_graphs.R` |
+| `.spec_value` | Internal helper | Traverse nested configuration | List and key path | Value or `NULL` | `R/define_causal_graphs.R` |
+| `.check_spec_value` | Internal helper | Check a scalar configuration value | Spec, path, expected, label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.check_spec_length` | Internal helper | Check configuration vector length | Spec, path, expected length, label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.check_spec_empty` | Internal helper | Check disabled or empty settings | Spec and path | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.validate_simulator_spec` | Internal helper | Check selected simulator configuration | Parsed JSON list | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.validate_nodes` | Internal helper | Validate keys, roles, timing, access, and anchors | Node table; optional label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.validate_edges` | Internal helper | Validate pairs, evidence, and choice-parent timing | Edge and node tables; optional label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
+| `.check_causalgraph_provenance` | Internal helper | Verify loaded namespace metadata | Expected SHA, default project pin | Invisible DESCRIPTION fields or error | `R/define_causal_graphs.R` |
+| `.has_directed_path` | Internal helper | Check reachability in an edge table | Edges, source, target | Logical | `R/define_causal_graphs.R` |
+| `.build_view_nodes` | Internal helper | Select full or compact induced topology | Spec and compact flag | Node and edge tables | `R/define_causal_graphs.R` |
+| `.adjacency_table` | Internal helper | Extract graph topology | Graph | Cause/effect data frame | `R/define_causal_graphs.R` |
+| `.summarise_adjustment` | Internal helper | Validate and format engine strategies | Graph, spec, query clone, endpoints | Strategy data frame or error | `R/define_causal_graphs.R` |
+
+The test script additionally defines `assert_true`, `expect_error`,
+`edge_exists`, `parents_of`, `has_directed_path`, `toy_node`, `toy_edge`, and
+`toy_spec` as script-local test helpers; sourcing the test script executes
+the checks. The report defines `format_adjustment` and `compact_unavailable`
+inside its setup chunk for presentation only.
+
+## Examples
+
+| Capability / entry point | Example |
+|---|---|
+| Read and validate files: `read_graph_spec`, `validate_graph_spec` | [Read the spec](#read-the-spec) |
+| Full oracle and OMOP graphs: `build_causal_graph` | [Build and compare views](#build-and-compare-views) |
+| Compact display and plotting | [Compact view](#compact-view) |
+| Baseline-only diagnostic: `summarise_adjustment` | [Adjustment diagnostic](#adjustment-diagnostic) |
+| Validation failure and test fixtures | [Validation and maintainer checks](#validation-and-maintainer-checks) |
+
+The chunks use the restored project library and run without a CDM. When Quarto
+renders this file, setup configures the project root for subsequent chunks.
+
+```{r}
+#| label: overview-setup
+#| dev: ragg_png
+#| include: false
+project_root <- normalizePath(
+  path = if (file.exists(file = "R/define_causal_graphs.R")) "." else ".."
+)
+knitr::opts_knit$set(
+  root.dir = project_root
+)
+source(
+  file = file.path(project_root, "R/define_causal_graphs.R")
+)
+```
+
+### Read the spec
+
+```{r}
+#| dev: ragg_png
+spec <- read_graph_spec(
+  graph_dir = "graph"
+)
+validate_graph_spec(
+  nodes = spec$nodes,
+  edges = spec$edges,
+  simulator_spec = spec$simulator_spec
+)
+cat(
+  "Nodes:", nrow(x = spec$nodes),
+  "Edges:", nrow(x = spec$edges),
+  "\nSHA-256:", spec$spec_sha256, "\n"
+)
+```
+
+### Build and compare views
+
+```{r}
+#| dev: ragg_png
+oracle_graph <- build_causal_graph(
+  spec = spec,
+  view = "oracle"
+)
+omop_graph <- build_causal_graph(
+  spec = spec,
+  view = "omop"
+)
+stopifnot(
+  identical(
+    x = oracle_graph$edges(),
+    y = omop_graph$edges()
+  )
+)
+oracle_graph
+omop_graph
+```
+
+### Compact view
+
+The compact graph is intended for display, not adjustment queries.
+
+```{r}
+#| dev: ragg_png
+#| fig-width: 14
+#| fig-height: 9
+compact_graph <- build_causal_graph(
+  spec = spec,
+  view = "omop",
+  compact = TRUE
+)
+set.seed(seed = 20241214)
+CausalGraph::plotCausalGraph(
+  causalGraph = compact_graph
+)
+```
+
+### Adjustment diagnostic
+
+The constrained backdoor strategy is available under the declared oracle
+assumptions and unavailable under the OMOP baseline mask. Exact returned
+covariates are engine results, not a hard-coded prescription.
+
+```{r}
+#| dev: ragg_png
+oracle_adjustment <- summarise_adjustment(
+  graph = oracle_graph,
+  spec = spec
+)
+omop_adjustment <- summarise_adjustment(
+  graph = omop_graph,
+  spec = spec
+)
+oracle_adjustment
+omop_adjustment
+```
+
+### Validation and maintainer checks
+
+```{r}
+#| dev: ragg_png
+invalid_edges <- spec$edges
+invalid_edges$cause[1L] <- "Unknown construct"
+validation_message <- tryCatch(
+  expr = validate_graph_spec(
+    nodes = spec$nodes,
+    edges = invalid_edges,
+    simulator_spec = spec$simulator_spec
+  ),
+  error = function(error) conditionMessage(c = error)
+)
+validation_message
+```
+
+Run the complete checks and render the scientific report from the project
+root:
+
+```sh
+Rscript tests/check-causal-graphs.R
+quarto render causal-graphs.qmd
+```
+
+## What changed and why
+
+- **2026-12-14:** Established the simulator-informed oracle and OMOP graph
+  views, pinned configuration and dependencies, a baseline-only diagnostic,
+  and independent checks. The availability contrast supports the causal graph
+  demonstration without claiming recorded-cohort identification. See the
+  [implementation plan](TASKS/001-define-causal-graphs.qmd) and
+  [scientific report](../causal-graphs.qmd).
