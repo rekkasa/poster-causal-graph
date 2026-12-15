@@ -111,28 +111,27 @@ causal_graph <- CausalGraph::emptyCausalGraph(
 )
 
 for (construct_name in unname(node_names)) {
-  causal_graph <- CausalGraph::addNode(
-    causalGraph = causal_graph,
-    name = construct_name
-  )
+  causal_graph <- causal_graph |>
+    CausalGraph::addNode(
+      name = construct_name
+    )
 }
 
 for (edge_index in seq_len(nrow(edge_keys))) {
-  causal_graph <- CausalGraph::addCausal(
-    causalGraph = causal_graph,
-    cause = node_names[[edge_keys[edge_index, "cause"]]],
-    effect = node_names[[edge_keys[edge_index, "effect"]]]
-  )
+  causal_graph <- causal_graph |>
+    CausalGraph::addCausal(
+      cause = node_names[[edge_keys[edge_index, "cause"]]],
+      effect = node_names[[edge_keys[edge_index, "effect"]]]
+    )
 }
 
-causal_graph <- CausalGraph::setExposure(
-  causalGraph = causal_graph,
-  node = node_names[["recorded_index"]]
-)
-causal_graph <- CausalGraph::setOutcome(
-  causalGraph = causal_graph,
-  node = node_names[["recorded_bleed"]]
-)
+causal_graph <- causal_graph |>
+  CausalGraph::setExposure(
+    node = node_names[["recorded_index"]]
+  ) |>
+  CausalGraph::setOutcome(
+    node = node_names[["recorded_bleed"]]
+  )
 ```
 
 ```{r}
