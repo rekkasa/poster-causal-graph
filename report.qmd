@@ -23,6 +23,39 @@ the graph are conceptual constructs, not necessarily variables directly
 available in OMOP. The meaning and basis of the graph are documented in
 `.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
 
+Age and prior condition histories are treated as observed, using age at the
+recorded index and diagnoses recorded before that index. They are imperfect
+proxies for age at clinical initiation and true disease histories; arrows
+involving them summarize the underlying clinical mechanisms rather than
+establishing that recorded diagnoses caused treatment decisions. This
+measurement-oriented interpretation differs from the clinical-index and true
+history definitions in the reference document.
+
+The unobserved nodes are:
+
+- **Other unmeasured health and care factors:** a grouped summary of latent
+  health, care-seeking, and adherence mechanisms, not a measured score.
+- **Observation and recording process:** a grouped process that is only
+  partially observable, even though observation periods are recorded.
+- **NSAID initiation choice and active NSAID and PPI exposure:** clinical
+  choices and active states. Drug records provide imperfect proxies, not
+  necessarily the true initiation or active exposure.
+- **Illness acuity during follow-up:** the simulator's exact acuity state is
+  not a CDM field, although visits and measurements may provide proxies.
+- **First follow-up event, true GI bleeding, and death before a qualifying
+  GI bleed:** clinical first-event constructs. Recorded bleeding and death
+  can be missed or dated differently and do not identify these true outcomes
+  exactly.
+
+Active anticoagulant exposure is treated as observed using exposure inferred
+from drug records; this is an imperfect proxy for the true active state. A
+recent prior record alone does not establish coverage at index or throughout
+follow-up. Sex, recorded CCI, prior refill pattern, and the recorded endpoints
+also represent database-derived quantities. CCI and refill pattern are
+candidate derivations, not validated measurements in this project. None of
+the recorded proxies is assumed to measure its underlying clinical state
+perfectly.
+
 The plot uses CausalGraph's Graphviz-based layout, which requires the `dot`
 executable with JSON output support on `PATH`. Exposure and outcome are shown
 in blue and red, respectively. The large figure size helps keep this dense
@@ -204,6 +237,19 @@ causal_graph <- CausalGraph::emptyCausalGraph(
   ) |>
   CausalGraph::setOutcome(
     node = "Recorded GI bleed within 365 days"
+  ) |>
+  CausalGraph::setUnobserved(
+    node = c(
+      "Other unmeasured health and care factors",
+      "Observation and recording process",
+      "NSAID initiation choice",
+      "Active NSAID exposure",
+      "Active PPI exposure",
+      "Illness acuity during follow-up",
+      "First follow-up event",
+      "True GI bleeding within 365 days (unobserved)",
+      "Death before a qualifying GI bleed"
+    )
   )
 ```
 
