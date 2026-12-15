@@ -119,3 +119,14 @@ causal_graph <- CausalGraph::setOutcome(
   node = node_names[["bleed"]]
 )
 ```
+
+```{r}
+#| label: causal-graph-plot
+#| dev: ragg_png
+#| fig-width: 14
+#| fig-height: 10
+set.seed(seed = 20261215)
+CausalGraph::plotCausalGraph(
+  causalGraph = causal_graph
+)
+```
