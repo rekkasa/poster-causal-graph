@@ -5,13 +5,23 @@ format: html
 
 ## Causal graph
 
-This graph compares celecoxib initiation with initiation of pooled
-diclofenac, naproxen and ibuprofen. The true outcome is qualifying
-gastrointestinal bleeding on days 1–365 after initiation. It is a simplified
-working representation of the clinical question, not the complete simulator
-data-generating process. Death before a qualifying bleed is represented
-through the first-event node. The meaning and basis of every node and edge are
-documented in `.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
+This graph compares recorded celecoxib initiation with recorded initiation of
+pooled diclofenac, naproxen and ibuprofen. The measured outcome is a recorded
+gastrointestinal (GI) bleed on days 1–365 after the recorded NSAID index.
+The analysis has access only to the generated OMOP database, not simulator
+oracle information.
+
+True GI bleeding is an unobserved clinical event of interest, not the measured
+outcome. Observation and coding affect whether and when it is recorded, so
+the recorded and true outcomes need not agree. The graph is a simplified
+working representation, not the complete simulator data-generating process;
+in particular, the arrow from true to recorded bleeding summarizes a
+date-dependent recording process rather than implying identical 365-day
+windows. Death before a qualifying true bleed is represented through the
+first-event node. Other underlying clinical states and treatment exposures in
+the graph are conceptual constructs, not necessarily variables directly
+available in OMOP. The meaning and basis of the graph are documented in
+`.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
 
 The plot uses CausalGraph's Graphviz-based layout, which requires the `dot`
 executable with JSON output support on `PATH`. Exposure and outcome are shown
@@ -37,7 +47,7 @@ node_names <- c(
   anticoag = "Active anticoagulant exposure",
   acuity = "Illness acuity during follow-up",
   event = "First follow-up event",
-  bleed = "True GI bleeding within 365 days",
+  bleed = "True GI bleeding within 365 days (unobserved)",
   death = "Death before a qualifying GI bleed",
   recorded_index = "Recorded NSAID index and arm",
   recorded_bleed = "Recorded GI bleed within 365 days"
@@ -117,11 +127,11 @@ for (edge_index in seq_len(nrow(edge_keys))) {
 
 causal_graph <- CausalGraph::setExposure(
   causalGraph = causal_graph,
-  node = node_names[["choice"]]
+  node = node_names[["recorded_index"]]
 )
 causal_graph <- CausalGraph::setOutcome(
   causalGraph = causal_graph,
-  node = node_names[["bleed"]]
+  node = node_names[["recorded_bleed"]]
 )
 ```
 
