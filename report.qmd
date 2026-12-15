@@ -1,265 +1,262 @@
 ---
-title: "Causal graph demonstration"
+title: "A clinical DAG for NSAID initiation and gastrointestinal bleeding"
 format: html
 ---
 
-## Causal graph
+## Clinical question
 
-This graph compares recorded celecoxib initiation with recorded initiation of
-pooled diclofenac, naproxen and ibuprofen. The measured outcome is a recorded
-gastrointestinal (GI) bleed on days 1–365 after the recorded NSAID index.
-The analysis has access only to the generated OMOP database, not simulator
-oracle information.
+Among adults initiating an NSAID for osteoarthritis, compare initiation of
+celecoxib with initiation of the pooled non-selective class of diclofenac,
+naproxen and ibuprofen. The clinical outcome is at least one true GI bleed on
+days 1–365 after clinical initiation. A previous GI bleed does not exclude
+someone. Death before a qualifying bleed prevents a later bleed from
+contributing; survival to day 365 is not required.
 
-True GI bleeding is an unobserved clinical event of interest, not the measured
-outcome. Observation and coding affect whether and when it is recorded, so
-the recorded and true outcomes need not agree. The graph is a simplified
-working representation, not the complete simulator data-generating process;
-in particular, the arrow from true to recorded bleeding summarizes a
-date-dependent recording process rather than implying identical 365-day
-windows. Death before a qualifying true bleed is represented through the
-first-event node. Other underlying clinical states and treatment exposures in
-the graph are conceptual constructs, not necessarily variables directly
-available in OMOP. The meaning and basis of the graph are documented in
-`.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
+The clinical DAG below is an **illustrative working model** informed by the
+study and parts of the simulator, not its complete data-generating process or
+a DAG learned from OMOP data. Unlike the full simulator graph, this example
+assumes the displayed baseline variables capture the relevant common causes of
+treatment and outcome. Its exposure is the clinical initiation choice, not a
+recorded dispensing. Its outcome is the true clinical outcome, not a diagnosis
+code. Neither endpoint is necessarily observed exactly in an OMOP database.
 
-Age and prior condition histories are treated as observed, using age at the
-recorded index and diagnoses recorded before that index. They are imperfect
-proxies for age at clinical initiation and true disease histories; arrows
-involving them summarize the underlying clinical mechanisms rather than
-establishing that recorded diagnoses caused treatment decisions. This
-measurement-oriented interpretation differs from the clinical-index and true
-history definitions in the reference document.
+## Simplified clinical DAG
 
-The unobserved nodes are:
+Arrows into the outcome summarize the effects of follow-up processes, including
+competing mortality. The diagram does not contain a separate first-event
+summary: that summary is a useful way to derive event indicators, but it is
+not a clinical event that precedes or causes a bleed or death. The true outcome
+already incorporates death before a qualifying bleed. A person who bleeds
+first can still die later.
 
-- **Other unmeasured health and care factors:** a grouped summary of latent
-  health, care-seeking, and adherence mechanisms, not a measured score.
-- **Observation and recording process:** a grouped process that is only
-  partially observable, even though observation periods are recorded.
-- **NSAID initiation choice and active NSAID and PPI exposure:** clinical
-  choices and active states. Drug records provide imperfect proxies, not
-  necessarily the true initiation or active exposure.
-- **Illness acuity during follow-up:** the simulator's exact acuity state is
-  not a CDM field, although visits and measurements may provide proxies.
-- **First follow-up event, true GI bleeding, and death before a qualifying
-  GI bleed:** clinical first-event constructs. Recorded bleeding and death
-  can be missed or dated differently and do not identify these true outcomes
-  exactly.
-
-Active anticoagulant exposure is treated as observed using exposure inferred
-from drug records; this is an imperfect proxy for the true active state. A
-recent prior record alone does not establish coverage at index or throughout
-follow-up. Sex, recorded CCI, prior refill pattern, and the recorded endpoints
-also represent database-derived quantities. CCI and refill pattern are
-candidate derivations, not validated measurements in this project. None of
-the recorded proxies is assumed to measure its underlying clinical state
-perfectly.
-
-The plot uses CausalGraph's Graphviz-based layout, which requires the `dot`
-executable with JSON output support on `PATH`. Exposure and outcome are shown
-in blue and red, respectively. The large figure size helps keep this dense
-graph legible; labels and arrows scale together when the figure is resized.
+Prior ulcer and GI-bleed histories are observed pre-initiation diagnoses.
+Active NSAID and PPI exposure are observed follow-up trajectories inferred
+from drug records; they are not baseline adjustment recommendations. These
+record-based variables are assumed to represent the relevant clinical histories
+and exposure states sufficiently for this example. Their arrows summarize
+clinical mechanisms rather than claiming that a diagnosis code or dispensing
+record itself causes treatment or bleeding. In practice records can be
+incomplete or dated late, and a dispensing does not establish ingestion.
+In the selected simulator, PPI co-start depends on age and prior ulcer, not on
+the NSAID arm. Age is measured at initiation; its effect on the outcome
+summarizes age-dependent risks over follow-up.
 
 ```{r}
+#| label: clinical-graph
 #| dev: ragg_png
 causal_graph <- CausalGraph::emptyCausalGraph(
   name = "Simplified clinical NSAID GI-bleed DAG",
-  description = paste(
-    "Simplified clinical working DAG for celecoxib versus pooled",
-    "non-selective NSAID initiation and GI bleeding."
-  )
+  description = "Clinical initiation and true bleeding with competing death."
 ) |>
   CausalGraph::addNode(
     name = "Age at initiation"
   ) |>
   CausalGraph::addNode(
-    name = "Sex"
+    name = "Recorded prior peptic ulcer disease"
   ) |>
   CausalGraph::addNode(
-    name = "Other unmeasured health and care factors"
-  ) |>
-  CausalGraph::addNode(
-    name = "Prior peptic ulcer disease"
-  ) |>
-  CausalGraph::addNode(
-    name = "Prior hypertension"
-  ) |>
-  CausalGraph::addNode(
-    name = "Prior coronary artery disease"
-  ) |>
-  CausalGraph::addNode(
-    name = "Prior GI bleeding"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded comorbidity burden (CCI)"
-  ) |>
-  CausalGraph::addNode(
-    name = "Prior refill pattern"
-  ) |>
-  CausalGraph::addNode(
-    name = "Observation and recording process"
+    name = "Recorded prior GI bleeding"
   ) |>
   CausalGraph::addNode(
     name = "NSAID initiation choice"
   ) |>
   CausalGraph::addNode(
-    name = "Active NSAID exposure"
+    name = "Recorded active NSAID exposure"
   ) |>
   CausalGraph::addNode(
-    name = "Active PPI exposure"
+    name = "Recorded active PPI exposure"
   ) |>
   CausalGraph::addNode(
-    name = "Active anticoagulant exposure"
-  ) |>
-  CausalGraph::addNode(
-    name = "Illness acuity during follow-up"
-  ) |>
-  CausalGraph::addNode(
-    name = "First follow-up event"
-  ) |>
-  CausalGraph::addNode(
-    name = "True GI bleeding within 365 days (unobserved)"
-  ) |>
-  CausalGraph::addNode(
-    name = "Death before a qualifying GI bleed"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded NSAID index and arm"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded GI bleed within 365 days"
+    name = "GI bleed within 365 days"
   ) |>
   CausalGraph::addCausal(
     cause = "Age at initiation",
     effect = c(
-      "Prior peptic ulcer disease",
       "NSAID initiation choice",
-      "Active PPI exposure",
-      "First follow-up event"
+      "Recorded active PPI exposure",
+      "GI bleed within 365 days"
     )
   ) |>
   CausalGraph::addCausal(
-    cause = "Sex",
+    cause = "Recorded prior peptic ulcer disease",
     effect = c(
-      "Prior coronary artery disease",
-      "Observation and recording process"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Other unmeasured health and care factors",
-    effect = c(
-      "Prior peptic ulcer disease",
-      "Prior hypertension",
-      "Prior coronary artery disease",
-      "Prior GI bleeding",
-      "Recorded comorbidity burden (CCI)",
-      "Prior refill pattern",
-      "Observation and recording process",
       "NSAID initiation choice",
-      "Active NSAID exposure",
-      "Active PPI exposure",
-      "Active anticoagulant exposure",
-      "Illness acuity during follow-up",
-      "First follow-up event"
+      "Recorded active PPI exposure",
+      "GI bleed within 365 days"
     )
   ) |>
   CausalGraph::addCausal(
-    cause = "Prior peptic ulcer disease",
-    effect = c(
-      "Recorded comorbidity burden (CCI)",
-      "NSAID initiation choice",
-      "Active PPI exposure",
-      "First follow-up event"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Prior hypertension",
-    effect = c(
-      "Prior coronary artery disease",
-      "NSAID initiation choice"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Prior coronary artery disease",
-    effect = "NSAID initiation choice"
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Prior GI bleeding",
-    effect = "First follow-up event"
+    cause = "Recorded prior GI bleeding",
+    effect = "GI bleed within 365 days"
   ) |>
   CausalGraph::addCausal(
     cause = "NSAID initiation choice",
-    effect = c(
-      "Active NSAID exposure",
-      "Recorded NSAID index and arm"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Active NSAID exposure",
-    effect = c(
-      "First follow-up event",
-      "Recorded NSAID index and arm"
-    )
+    effect = "Recorded active NSAID exposure"
   ) |>
   CausalGraph::addCausal(
     cause = c(
-      "Active PPI exposure",
-      "Active anticoagulant exposure",
-      "Illness acuity during follow-up"
+      "Recorded active NSAID exposure",
+      "Recorded active PPI exposure"
     ),
-    effect = "First follow-up event"
-  ) |>
-  CausalGraph::addCausal(
-    cause = "Observation and recording process",
-    effect = c(
-      "Recorded comorbidity burden (CCI)",
-      "Recorded NSAID index and arm",
-      "Recorded GI bleed within 365 days"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = "First follow-up event",
-    effect = c(
-      "True GI bleeding within 365 days (unobserved)",
-      "Death before a qualifying GI bleed"
-    )
-  ) |>
-  CausalGraph::addCausal(
-    cause = c(
-      "True GI bleeding within 365 days (unobserved)",
-      "Recorded NSAID index and arm"
-    ),
-    effect = "Recorded GI bleed within 365 days"
+    effect = "GI bleed within 365 days"
   ) |>
   CausalGraph::setExposure(
-    node = "Recorded NSAID index and arm"
+    node = "NSAID initiation choice"
   ) |>
   CausalGraph::setOutcome(
-    node = "Recorded GI bleed within 365 days"
-  ) |>
-  CausalGraph::setUnobserved(
-    node = c(
-      "Other unmeasured health and care factors",
-      "Observation and recording process",
-      "NSAID initiation choice",
-      "Active NSAID exposure",
-      "Active PPI exposure",
-      "Illness acuity during follow-up",
-      "First follow-up event",
-      "True GI bleeding within 365 days (unobserved)",
-      "Death before a qualifying GI bleed"
-    )
+    node = "GI bleed within 365 days"
   )
 ```
 
 ```{r}
-#| label: causal-graph-plot
+#| label: clinical-graph-checks
 #| dev: ragg_png
-#| fig-width: 20
-#| fig-height: 14
-#| out-width: 100%
-CausalGraph::plotCausalGraph(
-  causalGraph = causal_graph
+#| include: false
+clinical_edges <- causal_graph$edges()
+clinical_roles <- causal_graph$roles()
+baseline_query <- causal_graph$clone(
+  deep = TRUE
+) |>
+  CausalGraph::setUnobserved(
+    node = c(
+      "Recorded active NSAID exposure",
+      "Recorded active PPI exposure"
+    )
+  )
+clinical_adjustment <- CausalGraph::getAdjustmentSets(
+  causalGraph = baseline_query,
+  type = "backdoor"
+)
+stopifnot(
+  caugi::is_dag(
+    cg = causal_graph$caugiGraph(),
+    force_check = TRUE
+  ),
+  identical(
+    clinical_roles$node[clinical_roles$role == "exposure"],
+    "NSAID initiation choice"
+  ),
+  identical(
+    clinical_roles$node[clinical_roles$role == "outcome"],
+    "GI bleed within 365 days"
+  ),
+  !any(
+    clinical_roles$role == "unobserved"
+  ),
+  all(
+    c(
+      "Recorded prior peptic ulcer disease",
+      "Recorded prior GI bleeding",
+      "Recorded active NSAID exposure",
+      "Recorded active PPI exposure"
+    ) %in% causal_graph$constructs()$name
+  ),
+  any(
+    clinical_edges$cause == "NSAID initiation choice" &
+      clinical_edges$effect == "Recorded active NSAID exposure"
+  ),
+  any(
+    clinical_edges$cause == "Recorded active NSAID exposure" &
+      clinical_edges$effect == "GI bleed within 365 days"
+  ),
+  !any(
+    clinical_edges$cause == "NSAID initiation choice" &
+      clinical_edges$effect == "Recorded active PPI exposure"
+  ),
+  setequal(
+    x = clinical_adjustment[[1L]]$backdoor$nodes,
+    y = c(
+      "Age at initiation",
+      "Recorded prior peptic ulcer disease"
+    )
+  ),
+  !("Unmeasured health and care factors" %in% causal_graph$constructs()$name),
+  !("First follow-up event" %in% causal_graph$constructs()$name)
 )
 ```
+
+```{r}
+#| label: fig-clinical-graph
+#| dev: ragg_png
+#| fig-width: 13
+#| fig-height: 9
+#| out-width: 100%
+#| fig-cap: >-
+#|   Simplified clinical graph. Prior histories and active exposures are
+#|   represented by observed records; the clinical endpoints are not
+#|   necessarily observed exactly in OMOP.
+CausalGraph::plotCausalGraph(
+  causalGraph = causal_graph
+) +
+  ggplot2::scale_x_continuous(
+    expand = ggplot2::expansion(
+      mult = 0.25
+    )
+  )
+```
+
+This simplified graph does not separately display all candidate baseline
+histories, anticoagulation, time-varying acuity or mortality causes. A
+time-indexed graph would be needed to distinguish earlier bleeds increasing
+later mortality from earlier death preventing later bleeds. Drawing both
+directions between two single, all-follow-up nodes would create a cycle.
+
+## What this implies for adjustment
+
+Under the assumptions in this simplified graph, **age at initiation and
+recorded prior peptic ulcer disease form a sufficient baseline adjustment
+set**. The baseline-only backdoor query checks this set on a copy of the
+graph, excluding active follow-up exposures from adjustment without changing
+their observed status in the displayed graph. Age and prior ulcer are common
+causes of treatment choice and the outcome. Prior GI bleeding predicts the
+outcome but is not a cause of treatment choice in this graph. Active NSAID
+exposure is downstream of initiation, and follow-up exposures should not
+automatically be adjusted for when estimating the total effect of initiation.
+
+This conclusion is conditional on the depicted graph and the assumption that
+the recorded histories sufficiently capture relevant baseline confounding.
+Observable records are not necessarily complete or error-free. Additional
+unmeasured common causes, measurement error, selection or positivity problems
+could invalidate the conclusion for a real analysis.
+
+The full simulator graph in [the detailed report](causal-graphs.html) keeps
+distinct latent common causes and tests baseline adjustment under two
+availability assumptions. It finds an allowable backdoor separator in its
+oracle-informed view but not in its OMOP-only view. That is a result for the
+specified full graph and availability rules, not proof of identification in a
+recorded eligible cohort. The simplified figure is for explanation; it is not
+the graph used for that diagnostic.
+
+## From clinical events to OMOP measurements
+
+The following is a **measurement and derivation sketch**, separate from the
+clinical DAG and not an adjustment graph. It shows why dated histories, rather
+than just the true binary 365-day outcome, are needed to construct the
+recorded outcome.
+
+```{mermaid}
+flowchart LR
+  T["Clinical initiation and treatment history"] --> D["Recorded drug histories"]
+  O["Observation, capture and coding"] --> D
+  O --> B["Recorded GI bleed dates"]
+  H["Retained true GI bleed dates"] --> B
+  D --> I["Recorded index date and arm"]
+  E["Recorded eligibility histories"] --> I
+  O --> I
+  B --> Y["Recorded GI bleed within 365 days"]
+  I --> Y
+```
+
+The recorded index is selected from eligible recorded drug starts and may
+differ from clinical initiation. Observation, ascertainment and coding delays
+affect recorded event dates. A bleed can be inside one 365-day window but
+outside the other, or be missed. Therefore the recorded outcome is not a
+deterministic measurement of the true binary outcome. The sketch omits
+details such as how death truncates histories and observation; see the full
+dated simulator graph and evidence in [the detailed report](causal-graphs.html).
+
+Intervening on a recorded treatment proxy is not automatically equivalent to
+intervening on clinical treatment. Estimating the clinical effect from OMOP
+data requires additional assumptions about treatment and outcome measurement,
+cohort selection, follow-up and unmeasured confounding. No cohort is generated
+and no effect is estimated here.

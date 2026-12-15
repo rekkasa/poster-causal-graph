@@ -20,7 +20,7 @@ package exports, or registered methods. Source
 specification, build an oracle or OMOP view, and query the adjustment diagnostic.
 [`causal-graphs.qmd`](../causal-graphs.qmd) is the structural scientific
 report. [`report.qmd`](../report.qmd) is a separate simplified demonstration
-with recorded exposure and outcome endpoints.
+with clinical exposure and outcome endpoints and a separate measurement sketch.
 The project does not generate cohorts, validate phenotypes, fit models, or
 estimate effects.
 
@@ -45,10 +45,12 @@ estimate effects.
 5. [`tests/check-causal-graphs.R`](../tests/check-causal-graphs.R) checks
    provenance, topology, roles, mechanism paths, diagnostics, and failures.
 6. [`report.qmd`](../report.qmd) independently defines a simplified graph with
-   `CausalGraph`: its exposure is recorded NSAID index and arm, and its outcome
-   is a recorded GI bleed on days 1–365 after that index. It does not call the
-   graph builder or adjustment diagnostic. Its Graphviz layout requires `dot`
-   with JSON output support.
+   `CausalGraph`: its exposure is clinical NSAID initiation choice, and its
+   outcome is true GI bleeding on days 1–365 after initiation. Prior histories
+   and active exposures are treated as observed. A baseline-only backdoor
+   query checks its illustrative adjustment set, and a separate sketch
+   describes recorded measurements. It does not call the full graph builder or
+   its diagnostic. Its Graphviz layout requires `dot` with JSON output support.
 
 The lockfile pins R 4.6.1, CRAN `caugi` 1.4.0, and
 `rekkasa/CausalGraph` at `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`.
@@ -77,13 +79,15 @@ Restore the project with `renv::restore()` before running examples.
 - The figure is an induced subset for display. Inference uses the full graph;
   neither the graph nor its adjustment output validates a phenotype or proves
   identification in the recorded eligible sample.
-- The separate demonstration report highlights the recorded index and recorded
-  bleed as analysis endpoints. True bleeding is unobserved, and observation
-  and coding influence whether and when it is recorded. Its arrow from true to
-  recorded bleeding summarizes a date-dependent process, not equivalence
-  between their 365-day windows. The structural graph and its adjustment
-  diagnostic still use the true outcome and are not analyses of the recorded
-  endpoint.
+- The separate demonstration report uses clinical endpoints and summarizes
+  competing death in the true outcome, without making a first-event summary
+  its parent. It treats recorded prior histories and active exposures as
+  observed, and assumes the displayed baseline variables capture relevant
+  common causes. Its baseline backdoor set is age and prior ulcer history.
+  A separate measurement sketch uses dated events to explain recording,
+  index differences, and the recorded outcome. Neither the sketch nor the
+  simplified graph replaces the full structural diagnostic, which retains
+  simulator-specific unmeasured confounders.
 
 The study definition, detailed evidence, grouped mechanisms, and limitations
 are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The implementation
@@ -140,7 +144,7 @@ inside its setup chunk for presentation only.
 | Compact display and plotting | [Compact view](#compact-view) |
 | Baseline-only diagnostic: `summarise_adjustment` | [Adjustment diagnostic](#adjustment-diagnostic) |
 | Validation failure and test fixtures | [Validation and maintainer checks](#validation-and-maintainer-checks) |
-| Simplified recorded-endpoint demonstration | [Validation and maintainer checks](#validation-and-maintainer-checks) |
+| Simplified clinical and measurement views | [Validation and maintainer checks](#validation-and-maintainer-checks) |
 
 The chunks use the restored project library and run without a CDM. When Quarto
 renders this file, setup configures the project root for subsequent chunks.
@@ -271,6 +275,12 @@ above; it requires `dot` on `PATH`.
 
 ## What changed and why
 
+- **2026-12-15:** Removed the catch-all latent node from the simplified graph,
+  treated prior histories and active exposures as observed, and checked a
+  baseline adjustment set under the illustrative graph's assumptions.
+- **2026-12-15:** Reframed the simplified demonstration around clinical
+  treatment and true bleeding, with a separate dated measurement sketch.
+  The simulator-informed graph and its diagnostic are unchanged.
 - **2026-12-15:** Updated the simplified demonstration to highlight the
   recorded NSAID index and recorded GI bleed because analyses use only the
   generated OMOP database. True bleeding remains an unobserved clinical
