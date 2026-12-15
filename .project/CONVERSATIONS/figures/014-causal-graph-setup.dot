@@ -1,0 +1,90 @@
+digraph causal_graph_setup {
+  graph [
+    rankdir = LR,
+    bgcolor = "white",
+    pad = 0.3,
+    nodesep = 0.3,
+    ranksep = 1.0,
+    splines = spline,
+    outputorder = edgesfirst,
+    fontname = "Helvetica"
+  ];
+  node [
+    shape = box,
+    style = "rounded,filled",
+    color = "#7b8998",
+    fillcolor = "#eef5f1",
+    fontcolor = "#172b3a",
+    fontname = "Helvetica",
+    fontsize = 14,
+    margin = "0.18,0.12",
+    penwidth = 1.2
+  ];
+  edge [color = "#586a7a", arrowsize = 0.7, penwidth = 1.15];
+
+  age       [label = "Age at initiation"];
+  sex       [label = "Sex"];
+  other     [label = "Other unmeasured\nhealth and care factors", fillcolor = "#f0eef5", color = "#7d718b", style = "rounded,filled,dashed"];
+  ulcer     [label = "Prior peptic\nulcer disease"];
+  htn       [label = "Prior hypertension"];
+  cad       [label = "Prior coronary\nartery disease"];
+  priorgi   [label = "Prior GI bleeding"];
+  cci       [label = "Recorded comorbidity\nburden (CCI)", fillcolor = "#edf4fc", color = "#6184a7"];
+  refill    [label = "Prior refill pattern", fillcolor = "#edf4fc", color = "#6184a7"];
+  recording [label = "Observation and\nrecording process", fillcolor = "#f0eef5", color = "#7d718b", style = "rounded,filled,dashed"];
+  choice    [label = "NSAID initiation\nchoice", fillcolor = "#fff2dd", color = "#d99432", penwidth = 1.8];
+  active    [label = "Active NSAID\nexposure", fillcolor = "#fff7e9", color = "#d99432"];
+  ppi       [label = "Active PPI\nexposure"];
+  anticoag  [label = "Active anticoagulant\nexposure"];
+  acuity    [label = "Illness acuity\nduring follow-up"];
+  event     [label = "First follow-up event\nGI bleed / death / neither", fillcolor = "#fbeff0", color = "#b46770"];
+  bleed     [label = "True GI bleeding\nwithin 365 days", fillcolor = "#fbe5e8", color = "#b74e5e", penwidth = 1.8];
+  death     [label = "Death before a\nqualifying GI bleed", fillcolor = "#fbeff0", color = "#b46770"];
+  rxrecord  [label = "Recorded NSAID\nindex and arm", fillcolor = "#edf4fc", color = "#6184a7"];
+  yrecord   [label = "Recorded GI bleed\nwithin 365 days", fillcolor = "#edf4fc", color = "#6184a7"];
+
+  { rank = same; age; sex; other; }
+  { rank = same; bleed; death; }
+
+  age -> ulcer;
+  age -> choice;
+  age -> ppi;
+  age -> event;
+  sex -> cad;
+  sex -> recording;
+  other -> ulcer;
+  other -> htn;
+  other -> cad;
+  other -> priorgi;
+  other -> cci;
+  other -> refill;
+  other -> recording;
+  other -> choice;
+  other -> active;
+  other -> ppi;
+  other -> anticoag;
+  other -> acuity;
+  other -> event;
+  ulcer -> cci;
+  ulcer -> choice;
+  ulcer -> ppi;
+  ulcer -> event;
+  htn -> cad;
+  htn -> choice;
+  cad -> choice;
+  priorgi -> event;
+  choice -> active;
+  choice -> rxrecord;
+  active -> event;
+  active -> rxrecord;
+  ppi -> event;
+  anticoag -> event;
+  acuity -> event;
+  recording -> cci;
+  recording -> rxrecord;
+  recording -> yrecord;
+  event -> bleed;
+  event -> death;
+  bleed -> yrecord;
+  rxrecord -> yrecord;
+}

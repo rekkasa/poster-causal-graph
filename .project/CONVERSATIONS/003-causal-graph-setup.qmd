@@ -1,0 +1,311 @@
+---
+title: "A clinical causal graph for NSAID initiation and gastrointestinal bleeding"
+subtitle: "A simulator-informed setup for a CausalGraph demonstration"
+date: 2026-12-15
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    page-layout: full
+    embed-resources: true
+---
+
+## Purpose and scope
+
+The proposed demonstration compares initiation of **celecoxib** with initiation
+of a pooled **non-selective NSAID class**—diclofenac, naproxen and ibuprofen—in
+adults with osteoarthritis (OA). The clinical outcome is the first qualifying
+gastrointestinal (GI) bleed on days 1–365 after initiation. A person may have
+had a GI bleed before initiation, so the follow-up outcome may be recurrent.
+Index-day bleeding is excluded from the outcome.
+
+The purpose is to showcase **CausalGraph**, not to expose all of the
+simulator's internal variables. The figure therefore uses clinically meaningful
+constructs and candidate OMOP measurements, with one grouped node for
+unmeasured factors. Its relationships are informed by the project's pinned
+omopsim configuration, but the figure is **a deliberately simplified working
+DAG**, not an exact representation of the simulator's complete
+data-generating process (DGP).
+
+The project currently defines a graph; it does not generate cohorts, calculate a
+Charlson Comorbidity Index (CCI), validate phenotypes, estimate effects, or
+verify that the proxies below are informative in generated data. The DAG in
+this document is a proposal for a revised demonstration and has not replaced
+the graph used by the existing adjustment diagnostic.
+
+## Study time and interpretation
+
+| Item | Working definition |
+|---|---|
+| Population | Adults initiating a study NSAID in the context of OA. The existing recorded-entry specification also requires prior recorded OA, prior continuous observation and a both-arm new-user washout; see the [current report](../../causal-graphs.qmd). |
+| Clinical index | The true initiation of the selected NSAID, retained only when the person survives to initiation. Baseline clinical histories in the figure refer to the time **before** this index. |
+| Recorded index | The first eligible recorded study-drug start and its arm. It need not equal the true initiation date. |
+| Exposure | Initial choice of celecoxib versus the pooled non-selective class. Active treatment after initiation is a separate, time-varying state. |
+| Outcome | At least one retained true GI bleed on days 1–365. Death before a qualifying bleed prevents a later bleed from contributing. Survival through day 365 is not required. |
+| Prior GI bleeding | A true GI bleed before the clinical index. It is not an exclusion and is distinct from a prior peptic ulcer. |
+| Observation | A recorded bleed can be missing or dated differently because of observation, capture and coding lag. The recorded outcome is anchored to the recorded, not necessarily the clinical, index. |
+
+For any eventual data analysis, the clinical and recorded index definitions,
+washout, lookback, calendar restrictions and handling of same-day events must be
+specified together. In particular, a diagnosis recorded before the **recorded**
+index is not necessarily pre-treatment relative to the **true** initiation.
+The simulator reads ulcer, hypertension and coronary disease on or before the
+initiation day; the figure's strictly prior histories are a clinically
+interpretable simplification that does not represent every same-day state.
+
+## Clinical DAG
+
+![Simplified DAG linking clinical history and treatment to a first competing event, true outcomes, and recorded counterparts. The full directed edge list appears below.](figures/014-causal-graph-setup.svg){#fig-clinical-dag width="100%"}
+
+The SVG is also available as a [standalone figure](figures/014-causal-graph-setup.svg);
+its editable [Graphviz source](figures/014-causal-graph-setup.dot) is saved
+alongside it. The HTML embeds the SVG, so the diagram remains visible if the
+HTML file is moved on its own.
+
+**Colour key**
+
+- **Pale green:** clinical constructs, including true health states and
+  time-varying exposures. A clinical construct is not necessarily measured
+  exactly in OMOP.
+- **Blue:** recorded quantities or derived proxies.
+- **Orange:** treatment choice and subsequent active NSAID exposure.
+- **Pink:** the first competing event and its true derived outcomes.
+- **Dashed purple:** grouped unmeasured factors or an incompletely observed
+  recording process.
+
+The figure is a **single acyclic directed graph**, but it compresses
+longitudinal processes and groups different causes. Some arrows summarise
+indirect paths or measurement relationships rather than asserting that a
+recorded diagnosis itself made a prescribing decision. The table of
+relationships below identifies these distinctions.
+
+### Representing competing death without a cycle
+
+The **first follow-up event** is a clinical summary with three values:
+
+1. A qualifying GI bleed occurs first.
+2. Death occurs before a qualifying GI bleed.
+3. Neither occurs by day 365.
+
+A qualifying bleed is on days 1–365; death after initiation on the index day
+also prevents a later bleed. For events on the same calendar day, the selected
+simulator retains a bleed on the death date, so the bleed takes priority for
+this summary. The two pink outcome nodes are derived indicators of the first
+event's category. They are mutually exclusive **as first-event outcomes**:
+someone who bleeds first can still die later, but that later death is not the
+competing-death outcome.
+
+This representation avoids incorrectly drawing both `GI bleed → death` and
+`death → GI bleed` between single, all-follow-up nodes. It does **not** show
+the simulator's increased mortality after a bleed or fully describe recurrent
+bleeding. An index-day bleed is excluded from the outcome but can affect later
+risk; this detail is also compressed. A fully longitudinal analysis would
+need time-indexed event and death processes.
+
+## Nodes in the figure
+
+“True” or “clinical” below describes the construct represented by the node.
+It does not mean that the construct is perfectly available in the OMOP CDM.
+The next section describes candidate measurements.
+
+| Node | Timing and status | Meaning in this DAG |
+|---|---|---|
+| Age at initiation | Baseline; recorded demographic proxy | Age at the clinical treatment index; a recorded-index version can differ slightly when the indices differ. |
+| Sex | Baseline; recorded demographic | The simulator's binary sex variable. Its CDM representation uses `person.gender_concept_id`; real-world sex and gender should not be assumed interchangeable. |
+| Other unmeasured health and care factors | Baseline/grouped; unobserved in OMOP | A display summary of residual health, bleeding-risk, care-seeking and adherence mechanisms. It is not one measured score or one simulator variable. |
+| Prior peptic ulcer disease | Clinical, before treatment | True ulcer history relevant to treatment choice, PPI co-start and bleeding risk. |
+| Prior hypertension | Clinical, before treatment | True hypertension history used in treatment choice and the coronary disease pathway. |
+| Prior coronary artery disease | Clinical, before treatment | True coronary disease history used in treatment choice. |
+| Prior GI bleeding | Clinical, before treatment | Earlier true bleeds; prior bleeding affects the recurrent-event process and may also indicate underlying bleeding risk. |
+| Recorded comorbidity burden (CCI) | Recorded baseline proxy | A candidate index calculated from pre-index diagnoses, not the underlying health state itself. |
+| Prior refill pattern | Recorded baseline proxy | Refill history for eligible prior chronic medications; a potential indicator of adherence, not a direct observation of taking a drug. |
+| Observation and recording process | Grouped across baseline and follow-up; partially observable | Registration, loss of observation, healthcare capture and coding processes. This is not a single baseline variable or an adjustment recommendation. |
+| NSAID initiation choice | Clinical exposure at initiation | Celecoxib versus the non-selective class; the intended initial-treatment contrast. |
+| Active NSAID exposure | Time-varying clinical state | The chosen class while the treatment episode is active. It is downstream of initial choice. |
+| Active PPI exposure | Time-varying clinical state | Gastroprotective PPI exposure. In the selected DGP the initiation co-start depends on age and prior ulcer, not on the NSAID arm. |
+| Active anticoagulant exposure | Time-varying clinical state | Anticoagulant exposure, which can begin before or after NSAID initiation and affects bleeding risk. |
+| Illness acuity during follow-up | Time-varying clinical state | Periods of increased illness acuity that affect event risk; the simulator's exact state is not a CDM field. |
+| First follow-up event | Follow-up summary | The three-category first-event variable defined above. |
+| True GI bleeding within 365 days | Derived clinical outcome | Indicator that the first-event category is qualifying GI bleeding. |
+| Death before a qualifying GI bleed | Derived competing outcome | Indicator that death occurred first within the follow-up horizon. It is not an indicator of all deaths within 365 days. |
+| Recorded NSAID index and arm | Recorded/protocol | First eligible recorded study-drug initiation and its arm, subject to observation and eligibility. |
+| Recorded GI bleed within 365 days | Recorded/protocol | A recorded qualifying bleed on days 1–365 after the recorded index, subject to capture and coding lag. |
+
+## Observable variables and candidate proxies
+
+These are **candidate operationalisations**, not validated phenotype
+definitions. For baseline variables, the intended lookback must end before the
+chosen index; “recorded before the recorded index” does not guarantee
+availability before the clinical index. Proxies may improve description or
+adjustment without fully measuring the underlying causes.
+
+| Clinical concept | Candidate OMOP variable and construction | Why it is relevant | Important qualification |
+|---|---|---|---|
+| Age and sex | Calculate age from the available `person` birth-date fields at index; use the recorded demographic concept for sex. | Age affects treatment choice and GI-bleed and mortality risk in the selected DGP. Sex also enters some upstream disease and care-seeking processes. | Birth-date precision and the meaning of recorded sex/gender vary across databases. |
+| OA indication | Pre-index OA diagnoses in `condition_occurrence`; the simulator uses OA concept 80180. | Defines the clinical context and the recorded eligible cohort. | A recorded OA code is a proxy for true onset and recognition. Eligibility and its selection effects are not fully represented in the figure. |
+| Peptic ulcer history | Pre-index peptic ulcer diagnoses in `condition_occurrence`; simulator anchor 4027663. | The true prior ulcer state contributes to treatment choice and PPI co-start; active ulcer contributes to bleed risk. | A missing code is not proof of no ulcer; coding may occur after the actual onset or treatment choice. |
+| Hypertension | Pre-index hypertension diagnoses; simulator anchor 320128. | The true history affects the treatment-choice kernel and contributes to coronary disease. | The diagnosis code may miss true disease. Hypertension is not a direct GI-hazard input in this selected DGP. |
+| Coronary artery disease | Pre-index coronary disease diagnoses; simulator anchor 317576. | The true prior state affects treatment choice and is related to cardiovascular health. | A recorded code is not an exact true state, and the selected GI-hazard kernel has no direct coronary-disease input. |
+| Prior GI bleeding | Pre-index GI-bleed diagnoses; simulator anchor 192671. | Earlier bleeds influence recurrent-event timing. Because the same latent GI-risk mechanisms affect prior and later bleeds, history may also carry information about future risk. | Bleeds are relatively uncommon and may be missed or dated late. Their correlation with the latent causes among eligible patients must be checked, not assumed. |
+| Overall comorbidity burden | Derive a baseline CCI from qualifying diagnosis concepts and a documented lookback window. | A compact, clinically interpretable summary of recorded disease burden related to some underlying multimorbidity mechanisms. | CCI is not a simulator factor and is not guaranteed to capture residual GI/pain confounding. Confirm concept-set and vocabulary coverage. Some CCI components overlap separately displayed disease histories. |
+| Prior and active anticoagulation | Use ingredient-level anticoagulant `drug_exposure` records and, where appropriate, days supply or drug eras. Distinguish baseline use from later exposure. | Active anticoagulation raises the simulator's GI-bleed hazard; prior anticoagulant treatment can also carry information about baseline health. | A dispensing or prescription is not proof of ingestion. Follow-up exposure is not automatically a baseline adjustment variable. |
+| Prior or co-initiated PPI | Use PPI `drug_exposure` records, distinguishing use before index, co-start on index and subsequent exposure. | Active PPI is protective in the selected GI-bleed kernel; age and prior ulcer affect its co-start. | In the selected DGP, PPI co-start is **not caused by the NSAID arm**. Same-day co-start and later use should not automatically be treated as pre-choice covariates. |
+| Medication adherence | Calculate a pre-index refill-gap or proportion-of-days-covered measure for suitable prior chronic medications. | Refill spacing and treatment persistence are related to an underlying adherence tendency in the simulator. | Requires enough prior observed medication history; a dispensing-based measure is an imperfect proxy for taking medication. Avoid using post-index study-drug refills as baseline information. |
+| Recent illness or healthcare use | Examine pre-index visit counts, recent hospitalizations, diagnoses or selected labs from `visit_occurrence`, `condition_occurrence` and `measurement`. | May describe recent illness, acuity or healthcare contact. The simulator's acuity state also affects some measured lab values. | Availability and informativeness vary by measurement and timing; a recent visit or lab is not automatically a valid confounder or a measurement of the exact acuity state. |
+| Provider prescribing preference | Where provider identifiers and sufficient historical prescribing exist, estimate a provider-level propensity to prescribe the study drugs using other, appropriately timed patients. | A provider-level preference influences NSAID choice in the simulator. | The provider ID is not the preference score; estimates can be noisy and confounded in real data. This treatment predictor is optional in the figure and is not automatically a confounder. |
+| NSAID initiation and persistence | Identify study-drug ingredients in `drug_exposure`, determine the eligible recorded index and arm, and use subsequent records for a persistence proxy. | Operationalises the treatment comparison and observed treatment history. | Recorded fills do not perfectly establish the true initiation date or active ingestion. Follow-up persistence is downstream of initial choice. |
+| GI-bleed outcome | Derive the first qualifying GI-bleed code on days 1–365 after the recorded index from `condition_occurrence`. | Provides the recorded counterpart of the clinical outcome. | Ascertainment, discharge coding lag, observation loss and index differences can produce disagreement with the true 365-day outcome. |
+| Death and observation | Use `death.death_date` and `observation_period` start and end dates. | Supports a recorded competing-event and follow-up description. | Death capture is incomplete in the selected GP lens; the end of observation is not always death, and missing death does not establish survival. |
+
+### CCI and residual confounding
+
+CCI is a sensible **recorded proxy for comorbidity burden**, not a direct
+measurement of the simulator's separate latent factors. The figure draws
+prior ulcer and the grouped underlying factors into recorded CCI; it does not
+draw CCI as the biological cause of treatment or bleeding. In a real
+database, the score's construction and diagnosis capture determine what it
+represents. Including both CCI and an individual condition that contributes to
+it should be made explicit in the analysis design.
+
+The grouped unmeasured node also includes causes that CCI may not measure at
+all. In particular, the simulator's separate GI/pain-related latent factor
+directly affects treatment choice and the bleeding hazard; chronic ulcer and
+cardiovascular diagnosis kernels do not directly use that factor. Prior GI
+bleeding may contain information about it, but neither a recorded prior bleed
+nor CCI is guaranteed to block its confounding path.
+
+## Cause–effect and derivation relationships
+
+This table lists **every arrow in the SVG exactly once**. “DGP-informed”
+means the underlying mechanism is supported by the selected simulator;
+“summary” means an indirect, grouped or time-compressed representation;
+“proxy/derivation” describes measurement or study-defined computation.
+The table does not assert that every listed arrow is a direct simulator
+function argument or that this reduced graph preserves every DGP dependency.
+
+| Cause | Effect | Basis | Explanation |
+|---|---|---|---|
+| Age at initiation | Prior peptic ulcer disease | Summary | Age-dependent ulcer onset is compressed into history by initiation; this is not a claim that age measured at index causes an earlier event. |
+| Age at initiation | NSAID initiation choice | DGP-informed | Age at initiation enters the celecoxib-choice propensity. |
+| Age at initiation | Active PPI exposure | Summary | Age affects the PPI co-start probability; the node also includes persistence. |
+| Age at initiation | First follow-up event | Summary | Age contributes to GI-bleed and competing mortality hazards over follow-up. |
+| Sex | Prior coronary artery disease | DGP-informed | The simulator's sex variable enters the coronary disease onset kernel. |
+| Sex | Observation and recording process | Summary | Sex affects care-seeking, which in turn affects aspects of ascertainment. |
+| Other unmeasured health and care factors | Prior peptic ulcer disease | Summary | Grouped underlying multimorbidity mechanisms contribute to ulcer onset. |
+| Other unmeasured health and care factors | Prior hypertension | Summary | Underlying cardiometabolic and renal factors contribute to hypertension onset. |
+| Other unmeasured health and care factors | Prior coronary artery disease | Summary | Underlying multimorbidity factors contribute to coronary disease onset. |
+| Other unmeasured health and care factors | Prior GI bleeding | Summary | Underlying bleeding-risk factors contribute to earlier GI-bleed events. |
+| Other unmeasured health and care factors | Recorded comorbidity burden (CCI) | Proxy/summary | Underlying health influences diagnoses from which a recorded comorbidity score may be derived. |
+| Other unmeasured health and care factors | Prior refill pattern | Proxy/summary | Underlying adherence-related mechanisms can affect prior refill spacing. |
+| Other unmeasured health and care factors | Observation and recording process | Summary | Underlying care-seeking and related factors affect recording and loss of observation. |
+| Other unmeasured health and care factors | NSAID initiation choice | Summary | Residual latent factors contribute to NSAID choice. |
+| Other unmeasured health and care factors | Active NSAID exposure | Summary | Adherence-related mechanisms affect treatment persistence. |
+| Other unmeasured health and care factors | Active PPI exposure | Summary | Adherence-related mechanisms affect the duration of the shared PPI episode. |
+| Other unmeasured health and care factors | Active anticoagulant exposure | Summary | Underlying factors influence anticoagulant prescribing and persistence. |
+| Other unmeasured health and care factors | Illness acuity during follow-up | Summary | Underlying multimorbidity contributes to episodes of acuity. |
+| Other unmeasured health and care factors | First follow-up event | Summary | Residual factors contribute to GI-bleed and/or mortality risk. |
+| Prior peptic ulcer disease | Recorded comorbidity burden (CCI) | Proxy/summary | A recorded peptic ulcer can contribute to the CCI; diagnosis capture is compressed. |
+| Prior peptic ulcer disease | NSAID initiation choice | DGP-informed | True prior ulcer enters the celecoxib-choice propensity. |
+| Prior peptic ulcer disease | Active PPI exposure | Summary | Prior ulcer affects PPI co-start; the node also includes the active window. |
+| Prior peptic ulcer disease | First follow-up event | Summary | Persistent active ulcer increases the GI-bleed hazard. |
+| Prior hypertension | Prior coronary artery disease | Summary | Hypertension onset contributes to coronary disease onset before the index. |
+| Prior hypertension | NSAID initiation choice | DGP-informed | True prior hypertension enters the celecoxib-choice propensity. |
+| Prior coronary artery disease | NSAID initiation choice | DGP-informed | True prior coronary disease enters the celecoxib-choice propensity. |
+| Prior GI bleeding | First follow-up event | Summary | Earlier bleeds affect the recurrent sampler's refractory period and event cap. |
+| NSAID initiation choice | Active NSAID exposure | DGP-informed | The assigned class determines the active class during the treatment window. |
+| NSAID initiation choice | Recorded NSAID index and arm | Proxy/summary | The assigned class contributes to the recorded arm through the retained and recorded treatment history. |
+| Active NSAID exposure | First follow-up event | Summary | The active NSAID class changes the GI-bleed hazard. |
+| Active NSAID exposure | Recorded NSAID index and arm | Proxy/summary | The treatment window affects which dispensing records can be observed. |
+| Active PPI exposure | First follow-up event | Summary | Active PPI affects the GI-bleed hazard. |
+| Active anticoagulant exposure | First follow-up event | Summary | Active anticoagulation affects the GI-bleed hazard. |
+| Illness acuity during follow-up | First follow-up event | Summary | Acuity increases the GI-bleed hazard and can contribute indirectly to mortality-related events. |
+| Observation and recording process | Recorded comorbidity burden (CCI) | Proxy/summary | Observation and diagnosis capture affect which conditions contribute to the score. |
+| Observation and recording process | Recorded NSAID index and arm | Proxy/summary | Observation and recording affect available drug starts and cohort eligibility. |
+| Observation and recording process | Recorded GI bleed within 365 days | Proxy/summary | Capture, loss of observation and coding lag affect the recorded outcome. |
+| First follow-up event | True GI bleeding within 365 days | Derivation | The outcome is positive when the first event is a qualifying GI bleed. |
+| First follow-up event | Death before a qualifying GI bleed | Derivation | The competing outcome is positive when death is the first relevant event. |
+| True GI bleeding within 365 days | Recorded GI bleed within 365 days | Proxy/summary | True bleeding contributes to recorded codes; the arrow compresses the underlying event and capture processes. |
+| Recorded NSAID index and arm | Recorded GI bleed within 365 days | Derivation | The recorded index anchors the recorded 365-day outcome window. |
+
+### Important relationships not claimed
+
+- **Recorded proxies do not replace exact clinical states.** The figure does
+  not assert that recorded ulcer, hypertension or coronary disease codes were
+  inputs to the simulator's treatment-choice function.
+- **No NSAID-choice-to-PPI arrow is implied.** In this configuration PPI
+  co-start depends on age and prior ulcer, not on which NSAID arm is assigned.
+- **No prior-GI-bleed-to-choice arrow is asserted.** Prior bleeding affects
+  recurrent-event timing, but it is not an input to the selected
+  NSAID-choice kernel.
+- **No direct hypertension-to-bleeding or CAD-to-bleeding arrow is asserted.**
+  These conditions matter for treatment choice and other pathways, but are
+  not direct inputs to the selected GI-bleed hazard.
+- **The recorded outcome is not a deterministic measurement of the true
+  365-day outcome.** Different indices and coding delays can place a true
+  event and its recorded code on different sides of their respective windows.
+  The single proxy arrow is a simplified display; full assessment requires
+  calendar-dated event and recording histories.
+
+## What this graph can and cannot demonstrate
+
+The figure shows a clinically recognisable treatment and competing-event
+question, candidate observed proxies, and a residual unmeasured common cause.
+It also illustrates why a variable that predicts an outcome is not
+automatically a confounder, and why a post-initiation state should not
+automatically be adjusted for in a total-effect analysis.
+
+Several limitations matter for an actual CausalGraph query:
+
+1. The grouped unmeasured node combines distinct simulator mechanisms. It can
+   introduce dependencies that a single latent variable would imply but the
+   individual simulator factors need not share. Its arrows are an explanatory
+   simplification, not a proof of equivalence or of an adjustment set.
+2. The figure groups measurement processes across time, omits some upstream
+   and post-index states, and compresses the first-event process. It is not
+   guaranteed to preserve all paths in the full DGP. An induced subset of the
+   existing graph would not automatically preserve them either.
+3. OA eligibility, recorded new-user selection, survival to initiation and
+   loss of observation can affect the relevant selection and timing
+   assumptions. Merely drawing a node does not condition on it.
+4. CausalGraph reports implications of the **specified graph and
+   observability assumptions**. It cannot establish that an imperfect proxy
+   fully measures a clinical state or that a returned adjustment set removes
+   residual confounding in the simulator.
+5. Active NSAID, PPI and anticoagulant exposure and follow-up acuity are not
+   automatically eligible baseline covariates. Their use depends on the
+   estimand and temporal design.
+
+Before using this DAG for a diagnostic, define the estimand and recorded
+cohort, construct a suitable time-aware graph, specify exact phenotype and
+availability assumptions, and check its adjustment results against those of
+the fuller DGP-informed model. If simulated data are generated later, assess
+proxy coverage and timing and compare recorded measurements with available
+oracle states; do not assume proxy validity from the diagram.
+
+## Evidence and files
+
+- The selected configuration is frozen in
+  [`graph/omopsim-spec.json`](../../graph/omopsim-spec.json), and the existing
+  full graph and evidence inventory are in
+  [`graph/nodes.csv`](../../graph/nodes.csv) and
+  [`graph/edges.csv`](../../graph/edges.csv).
+- The pinned simulator revision is
+  [`6705c783f294bec274325bd7cc76474c6d104ab4`](https://github.com/egillax/omopsim/tree/6705c783f294bec274325bd7cc76474c6d104ab4).
+  Relevant mechanisms include
+  [`rust/src/biology.rs`](https://github.com/egillax/omopsim/blob/6705c783f294bec274325bd7cc76474c6d104ab4/rust/src/biology.rs),
+  [`rust/src/hazards.rs`](https://github.com/egillax/omopsim/blob/6705c783f294bec274325bd7cc76474c6d104ab4/rust/src/hazards.rs),
+  and the recording lens in
+  [`rust/src/lens.rs`](https://github.com/egillax/omopsim/blob/6705c783f294bec274325bd7cc76474c6d104ab4/rust/src/lens.rs).
+- The [current report](../../causal-graphs.qmd) documents the fuller
+  simulator-oriented model and its current adjustment diagnostic. Its
+  conclusions should not be transferred automatically to this simplified DAG.
+- The [SVG](figures/014-causal-graph-setup.svg) and its
+  [Graphviz source](figures/014-causal-graph-setup.dot) are stored with this
+  document.
+
+Render from the project root:
+
+```bash
+quarto render .project/CONVERSATIONS/014-causal-graph-setup.qmd
+```
