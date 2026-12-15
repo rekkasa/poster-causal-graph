@@ -1,0 +1,121 @@
+---
+title: "Causal graph demonstration"
+format: html
+---
+
+## Causal graph
+
+This graph compares celecoxib initiation with initiation of pooled
+diclofenac, naproxen and ibuprofen. The true outcome is qualifying
+gastrointestinal bleeding on days 1–365 after initiation. It is a simplified
+working representation of the clinical question, not the complete simulator
+data-generating process. Death before a qualifying bleed is represented
+through the first-event node. The meaning and basis of every node and edge are
+documented in `.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
+
+```{r}
+#| dev: ragg_png
+node_names <- c(
+  age = "Age at initiation",
+  sex = "Sex",
+  other = "Other unmeasured health and care factors",
+  ulcer = "Prior peptic ulcer disease",
+  htn = "Prior hypertension",
+  cad = "Prior coronary artery disease",
+  prior_gi = "Prior GI bleeding",
+  cci = "Recorded comorbidity burden (CCI)",
+  refill = "Prior refill pattern",
+  recording = "Observation and recording process",
+  choice = "NSAID initiation choice",
+  active_nsaid = "Active NSAID exposure",
+  ppi = "Active PPI exposure",
+  anticoag = "Active anticoagulant exposure",
+  acuity = "Illness acuity during follow-up",
+  event = "First follow-up event",
+  bleed = "True GI bleeding within 365 days",
+  death = "Death before a qualifying GI bleed",
+  recorded_index = "Recorded NSAID index and arm",
+  recorded_bleed = "Recorded GI bleed within 365 days"
+)
+
+edge_keys <- matrix(
+  data = c(
+    "age", "ulcer",
+    "age", "choice",
+    "age", "ppi",
+    "age", "event",
+    "sex", "cad",
+    "sex", "recording",
+    "other", "ulcer",
+    "other", "htn",
+    "other", "cad",
+    "other", "prior_gi",
+    "other", "cci",
+    "other", "refill",
+    "other", "recording",
+    "other", "choice",
+    "other", "active_nsaid",
+    "other", "ppi",
+    "other", "anticoag",
+    "other", "acuity",
+    "other", "event",
+    "ulcer", "cci",
+    "ulcer", "choice",
+    "ulcer", "ppi",
+    "ulcer", "event",
+    "htn", "cad",
+    "htn", "choice",
+    "cad", "choice",
+    "prior_gi", "event",
+    "choice", "active_nsaid",
+    "choice", "recorded_index",
+    "active_nsaid", "event",
+    "active_nsaid", "recorded_index",
+    "ppi", "event",
+    "anticoag", "event",
+    "acuity", "event",
+    "recording", "cci",
+    "recording", "recorded_index",
+    "recording", "recorded_bleed",
+    "event", "bleed",
+    "event", "death",
+    "bleed", "recorded_bleed",
+    "recorded_index", "recorded_bleed"
+  ),
+  ncol = 2,
+  byrow = TRUE,
+  dimnames = list(NULL, c("cause", "effect"))
+)
+
+causal_graph <- CausalGraph::emptyCausalGraph(
+  name = "Simplified clinical NSAID GI-bleed DAG",
+  description = paste(
+    "Simplified clinical working DAG for celecoxib versus pooled",
+    "non-selective NSAID initiation and GI bleeding."
+  )
+)
+
+for (construct_name in unname(node_names)) {
+  causal_graph <- CausalGraph::addNode(
+    causalGraph = causal_graph,
+    name = construct_name
+  )
+}
+
+for (edge_index in seq_len(nrow(edge_keys))) {
+  causal_graph <- CausalGraph::addCausal(
+    causalGraph = causal_graph,
+    cause = node_names[[edge_keys[edge_index, "cause"]]],
+    effect = node_names[[edge_keys[edge_index, "effect"]]]
+  )
+}
+
+causal_graph <- CausalGraph::setExposure(
+  causalGraph = causal_graph,
+  node = node_names[["choice"]]
+)
+causal_graph <- CausalGraph::setOutcome(
+  causalGraph = causal_graph,
+  node = node_names[["bleed"]]
+)
+```
