@@ -9,7 +9,10 @@ the structural index, with death treated as a competing event.
 
 [`report.qmd`](report.qmd) presents a simplified clinical DAG and a separate
 sketch of how dated clinical events become recorded measurements. The
-simulator-informed graph in [`causal-graphs.qmd`](causal-graphs.qmd) builds
+illustrative clinical graph treats prior histories and active exposures as
+observed and assumes the measured baseline variables capture the relevant
+confounding. The simulator-informed graph in
+[`causal-graphs.qmd`](causal-graphs.qmd) makes different assumptions and builds
 two availability views:
 
 - **Oracle-informed:** exact simulator constructs are treated as available
