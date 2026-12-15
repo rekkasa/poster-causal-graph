@@ -13,6 +13,11 @@ data-generating process. Death before a qualifying bleed is represented
 through the first-event node. The meaning and basis of every node and edge are
 documented in `.project/CONVERSATIONS/003-causal-graph-setup.qmd`.
 
+The plot uses CausalGraph's Graphviz-based layout, which requires the `dot`
+executable with JSON output support on `PATH`. Exposure and outcome are shown
+in blue and red, respectively. The large figure size helps keep this dense
+graph legible; labels and arrows scale together when the figure is resized.
+
 ```{r}
 #| dev: ragg_png
 node_names <- c(
@@ -123,9 +128,9 @@ causal_graph <- CausalGraph::setOutcome(
 ```{r}
 #| label: causal-graph-plot
 #| dev: ragg_png
-#| fig-width: 14
-#| fig-height: 10
-set.seed(seed = 20261215)
+#| fig-width: 20
+#| fig-height: 14
+#| out-width: 100%
 CausalGraph::plotCausalGraph(
   causalGraph = causal_graph
 )
