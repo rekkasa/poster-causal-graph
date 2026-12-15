@@ -30,107 +30,242 @@ graph legible; labels and arrows scale together when the figure is resized.
 
 ```{r}
 #| dev: ragg_png
-node_names <- c(
-  age = "Age at initiation",
-  sex = "Sex",
-  other = "Other unmeasured health and care factors",
-  ulcer = "Prior peptic ulcer disease",
-  htn = "Prior hypertension",
-  cad = "Prior coronary artery disease",
-  prior_gi = "Prior GI bleeding",
-  cci = "Recorded comorbidity burden (CCI)",
-  refill = "Prior refill pattern",
-  recording = "Observation and recording process",
-  choice = "NSAID initiation choice",
-  active_nsaid = "Active NSAID exposure",
-  ppi = "Active PPI exposure",
-  anticoag = "Active anticoagulant exposure",
-  acuity = "Illness acuity during follow-up",
-  event = "First follow-up event",
-  bleed = "True GI bleeding within 365 days (unobserved)",
-  death = "Death before a qualifying GI bleed",
-  recorded_index = "Recorded NSAID index and arm",
-  recorded_bleed = "Recorded GI bleed within 365 days"
-)
-
-edge_keys <- matrix(
-  data = c(
-    "age", "ulcer",
-    "age", "choice",
-    "age", "ppi",
-    "age", "event",
-    "sex", "cad",
-    "sex", "recording",
-    "other", "ulcer",
-    "other", "htn",
-    "other", "cad",
-    "other", "prior_gi",
-    "other", "cci",
-    "other", "refill",
-    "other", "recording",
-    "other", "choice",
-    "other", "active_nsaid",
-    "other", "ppi",
-    "other", "anticoag",
-    "other", "acuity",
-    "other", "event",
-    "ulcer", "cci",
-    "ulcer", "choice",
-    "ulcer", "ppi",
-    "ulcer", "event",
-    "htn", "cad",
-    "htn", "choice",
-    "cad", "choice",
-    "prior_gi", "event",
-    "choice", "active_nsaid",
-    "choice", "recorded_index",
-    "active_nsaid", "event",
-    "active_nsaid", "recorded_index",
-    "ppi", "event",
-    "anticoag", "event",
-    "acuity", "event",
-    "recording", "cci",
-    "recording", "recorded_index",
-    "recording", "recorded_bleed",
-    "event", "bleed",
-    "event", "death",
-    "bleed", "recorded_bleed",
-    "recorded_index", "recorded_bleed"
-  ),
-  ncol = 2,
-  byrow = TRUE,
-  dimnames = list(NULL, c("cause", "effect"))
-)
-
 causal_graph <- CausalGraph::emptyCausalGraph(
   name = "Simplified clinical NSAID GI-bleed DAG",
   description = paste(
     "Simplified clinical working DAG for celecoxib versus pooled",
     "non-selective NSAID initiation and GI bleeding."
   )
-)
-
-for (construct_name in unname(node_names)) {
-  causal_graph <- causal_graph |>
-    CausalGraph::addNode(
-      name = construct_name
-    )
-}
-
-for (edge_index in seq_len(nrow(edge_keys))) {
-  causal_graph <- causal_graph |>
-    CausalGraph::addCausal(
-      cause = node_names[[edge_keys[edge_index, "cause"]]],
-      effect = node_names[[edge_keys[edge_index, "effect"]]]
-    )
-}
-
-causal_graph <- causal_graph |>
+) |>
+  CausalGraph::addNode(
+    name = "Age at initiation"
+  ) |>
+  CausalGraph::addNode(
+    name = "Sex"
+  ) |>
+  CausalGraph::addNode(
+    name = "Other unmeasured health and care factors"
+  ) |>
+  CausalGraph::addNode(
+    name = "Prior peptic ulcer disease"
+  ) |>
+  CausalGraph::addNode(
+    name = "Prior hypertension"
+  ) |>
+  CausalGraph::addNode(
+    name = "Prior coronary artery disease"
+  ) |>
+  CausalGraph::addNode(
+    name = "Prior GI bleeding"
+  ) |>
+  CausalGraph::addNode(
+    name = "Recorded comorbidity burden (CCI)"
+  ) |>
+  CausalGraph::addNode(
+    name = "Prior refill pattern"
+  ) |>
+  CausalGraph::addNode(
+    name = "Observation and recording process"
+  ) |>
+  CausalGraph::addNode(
+    name = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addNode(
+    name = "Active NSAID exposure"
+  ) |>
+  CausalGraph::addNode(
+    name = "Active PPI exposure"
+  ) |>
+  CausalGraph::addNode(
+    name = "Active anticoagulant exposure"
+  ) |>
+  CausalGraph::addNode(
+    name = "Illness acuity during follow-up"
+  ) |>
+  CausalGraph::addNode(
+    name = "First follow-up event"
+  ) |>
+  CausalGraph::addNode(
+    name = "True GI bleeding within 365 days (unobserved)"
+  ) |>
+  CausalGraph::addNode(
+    name = "Death before a qualifying GI bleed"
+  ) |>
+  CausalGraph::addNode(
+    name = "Recorded NSAID index and arm"
+  ) |>
+  CausalGraph::addNode(
+    name = "Recorded GI bleed within 365 days"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Age at initiation",
+    effect = "Prior peptic ulcer disease"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Age at initiation",
+    effect = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Age at initiation",
+    effect = "Active PPI exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Age at initiation",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Sex",
+    effect = "Prior coronary artery disease"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Sex",
+    effect = "Observation and recording process"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Prior peptic ulcer disease"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Prior hypertension"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Prior coronary artery disease"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Prior GI bleeding"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Recorded comorbidity burden (CCI)"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Prior refill pattern"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Observation and recording process"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Active NSAID exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Active PPI exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Active anticoagulant exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "Illness acuity during follow-up"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Other unmeasured health and care factors",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior peptic ulcer disease",
+    effect = "Recorded comorbidity burden (CCI)"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior peptic ulcer disease",
+    effect = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior peptic ulcer disease",
+    effect = "Active PPI exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior peptic ulcer disease",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior hypertension",
+    effect = "Prior coronary artery disease"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior hypertension",
+    effect = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior coronary artery disease",
+    effect = "NSAID initiation choice"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior GI bleeding",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "NSAID initiation choice",
+    effect = "Active NSAID exposure"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "NSAID initiation choice",
+    effect = "Recorded NSAID index and arm"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Active NSAID exposure",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Active NSAID exposure",
+    effect = "Recorded NSAID index and arm"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Active PPI exposure",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Active anticoagulant exposure",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Illness acuity during follow-up",
+    effect = "First follow-up event"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Observation and recording process",
+    effect = "Recorded comorbidity burden (CCI)"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Observation and recording process",
+    effect = "Recorded NSAID index and arm"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Observation and recording process",
+    effect = "Recorded GI bleed within 365 days"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "First follow-up event",
+    effect = "True GI bleeding within 365 days (unobserved)"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "First follow-up event",
+    effect = "Death before a qualifying GI bleed"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "True GI bleeding within 365 days (unobserved)",
+    effect = "Recorded GI bleed within 365 days"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Recorded NSAID index and arm",
+    effect = "Recorded GI bleed within 365 days"
+  ) |>
   CausalGraph::setExposure(
-    node = node_names[["recorded_index"]]
+    node = "Recorded NSAID index and arm"
   ) |>
   CausalGraph::setOutcome(
-    node = node_names[["recorded_bleed"]]
+    node = "Recorded GI bleed within 365 days"
   )
 ```
 
