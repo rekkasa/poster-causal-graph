@@ -7,7 +7,10 @@ gastrointestinal (GI) bleeding. The comparator pools diclofenac, naproxen,
 and ibuprofen; the outcome is the first true GI bleed on days 1–365 after
 the structural index, with death treated as a competing event.
 
-The project builds two views of the same graph:
+[`report.qmd`](report.qmd) presents a simplified clinical DAG and a separate
+sketch of how dated clinical events become recorded measurements. The
+simulator-informed graph in [`causal-graphs.qmd`](causal-graphs.qmd) builds
+two availability views:
 
 - **Oracle-informed:** exact simulator constructs are treated as available
   under the documented access assumptions.
@@ -29,18 +32,22 @@ From the project root:
 ```sh
 Rscript -e 'renv::restore()'
 Rscript tests/check-causal-graphs.R
+quarto render report.qmd
 quarto render causal-graphs.qmd
 ```
 
 The graph workflow does not require a CDM, Python, or `omopsimR`. Open
 [`causal-graphs.html`](causal-graphs.html) for the rendered report, including
 the study definition, evidence tables, figures, and diagnostic results.
+Open `report.html` for the simplified clinical and measurement views; its
+Graphviz figure requires `dot` on `PATH`.
 
 ## Project files
 
 | Path | Purpose |
 |---|---|
 | [`causal-graphs.qmd`](causal-graphs.qmd) | Reproducible scientific report |
+| [`report.qmd`](report.qmd) | Simplified clinical DAG and measurement sketch |
 | [`graph/omopsim-spec.json`](graph/omopsim-spec.json) | Frozen simulator configuration |
 | [`graph/nodes.csv`](graph/nodes.csv), [`graph/edges.csv`](graph/edges.csv) | Construct inventory and evidence-backed arrows |
 | [`R/define_causal_graphs.R`](R/define_causal_graphs.R) | Spec reader, graph builder, and adjustment diagnostic |
