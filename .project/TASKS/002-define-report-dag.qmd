@@ -1,0 +1,183 @@
+# Code Implementation Plan
+
+## Overview
+
+Create a new root-level `report.qmd` containing executable R code that builds
+the exact simplified clinical DAG in
+`.project/CONVERSATIONS/003-causal-graph-setup.qmd`. Use the pinned
+`CausalGraph` package to add its 20 constructs and 41 directed arrows, then
+assign the clinical NSAID initiation choice as exposure and true GI bleeding
+within 365 days as outcome. This phase contains no phenotype bindings,
+extraction, simulation, adjustment analysis, or other downstream work.
+
+## Assumptions
+
+- The user's requested exposure and outcome are the clinical constructs, not
+  their recorded counterparts. Do not assign other roles, including
+  `unobserved`: this task only requests exposure and outcome roles, and the
+  grouped recording process is not wholly unobserved.
+- Use the exact human-readable names from the node table in the source
+  conversation as CausalGraph node keys. The short identifiers below are
+  implementation aids, not additional nodes.
+- Define the graph directly in the report rather than reading or changing the
+  existing fuller graph inventories or builder. The simplified graph is a
+  separate proposal, not a replacement for the existing diagnostic.
+- Provide only brief context and the graph-construction code in the report;
+  plotting, serialized graph files, and persistent test files are not needed
+  for this graph-only phase.
+
+## Language and Stack
+
+- **Language:** R 4.6.1 and Quarto with an R execution engine.
+- **Packages:** the existing `renv.lock` pins `rekkasa/CausalGraph` at
+  `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`; `caugi` is already available
+  for an independent acyclicity check. No dependency or lockfile changes.
+- **Style:** use `snake_case` for local objects, double-quoted strings,
+  explicit package namespaces, named arguments, and `<-` for assignment.
+  Keep R lines within 80 characters. Do not attach packages with `library()`.
+
+## File Layout
+
+```text
+project-root/
+└── report.qmd  (new)
+```
+
+Do not modify `causal-graphs.qmd`, `graph/`, `R/`, the lockfile, or existing
+tests. The plan itself is not an implementation deliverable.
+
+## Module Specs
+
+### `report.qmd` — New
+
+**Responsibility:** document and create one standalone CausalGraph instance
+for the simplified clinical DAG.
+
+**Document structure:**
+
+1. YAML front matter with title `"Causal graph demonstration"` and
+   `format: html`.
+2. A `## Causal graph` section with a short paragraph identifying the
+   comparison as celecoxib versus pooled diclofenac, naproxen and ibuprofen,
+   the true outcome as qualifying GI bleeding on days 1–365, and the DAG as a
+   simplified working representation, not the complete simulator DGP. Note
+   that death before a qualifying bleed is represented through the first-event
+   node. Reference `.project/CONVERSATIONS/003-causal-graph-setup.qmd` for
+   the meaning and basis of every node and edge.
+3. One executable R chunk that declares the node and edge specifications,
+   constructs `causal_graph`, and assigns the two roles. Rendering must not
+   require any phenotype, OMOP connection, simulator, or existing graph data.
+
+**Objects and data structures:**
+
+- `node_names`: named `character` vector with exactly the keys and values in
+  the node table below. Names are unique snake_case identifiers; values are
+  the literal CausalGraph construct names. Iterate over values when adding
+  nodes; identifiers do not become graph nodes.
+- `edge_keys`: a two-column `character` matrix, columns `cause` and `effect`,
+  whose rows are exactly the ordered key pairs in the edge table below.
+  Keep the 41 rows in table order. Use base `matrix()` with a vector and
+  `byrow = TRUE`, or an equivalent direct literal representation; do not read
+  external files.
+- `causal_graph`: a fresh mutable CausalGraph R6 object. All node concept IDs,
+  domains and edge evidence use the package defaults (`NA`); do not infer
+  metadata or bind phenotypes.
+
+**Node keys and exact construct names:**
+
+| Key | Construct name |
+|---|---|
+| `age` | Age at initiation |
+| `sex` | Sex |
+| `other` | Other unmeasured health and care factors |
+| `ulcer` | Prior peptic ulcer disease |
+| `htn` | Prior hypertension |
+| `cad` | Prior coronary artery disease |
+| `prior_gi` | Prior GI bleeding |
+| `cci` | Recorded comorbidity burden (CCI) |
+| `refill` | Prior refill pattern |
+| `recording` | Observation and recording process |
+| `choice` | NSAID initiation choice |
+| `active_nsaid` | Active NSAID exposure |
+| `ppi` | Active PPI exposure |
+| `anticoag` | Active anticoagulant exposure |
+| `acuity` | Illness acuity during follow-up |
+| `event` | First follow-up event |
+| `bleed` | True GI bleeding within 365 days |
+| `death` | Death before a qualifying GI bleed |
+| `recorded_index` | Recorded NSAID index and arm |
+| `recorded_bleed` | Recorded GI bleed within 365 days |
+
+**Exact directed edges:** each comma-separated effect is a separate arrow
+from the listed cause. Expand each row left to right.
+
+| Cause key | Effect keys |
+|---|---|
+| `age` | `ulcer`, `choice`, `ppi`, `event` |
+| `sex` | `cad`, `recording` |
+| `other` | `ulcer`, `htn`, `cad`, `prior_gi`, `cci`, `refill`, `recording`, `choice`, `active_nsaid`, `ppi`, `anticoag`, `acuity`, `event` |
+| `ulcer` | `cci`, `choice`, `ppi`, `event` |
+| `htn` | `cad`, `choice` |
+| `cad` | `choice` |
+| `prior_gi` | `event` |
+| `choice` | `active_nsaid`, `recorded_index` |
+| `active_nsaid` | `event`, `recorded_index` |
+| `ppi` | `event` |
+| `anticoag` | `event` |
+| `acuity` | `event` |
+| `recording` | `cci`, `recorded_index`, `recorded_bleed` |
+| `event` | `bleed`, `death` |
+| `bleed` | `recorded_bleed` |
+| `recorded_index` | `recorded_bleed` |
+
+This list includes no `choice → ppi`, `prior_gi → choice`, `htn → event`,
+or `cad → event` arrow. Do not add any other arrows, even if they occur in
+the fuller existing graph.
+
+**Construction sequence:** no user-defined functions or exports are needed.
+
+1. Declare `node_names` and `edge_keys` with the exact contents above.
+2. Create `causal_graph` with `CausalGraph::emptyCausalGraph()`, passing a
+   descriptive `name` and a brief `description` identifying this as the
+   simplified clinical DAG.
+3. Iterate over the 20 values of `node_names`; reassign `causal_graph` from
+   `CausalGraph::addNode(causalGraph = causal_graph, name = ...)`. Leave
+   `conceptId` and `domain` at their defaults.
+4. Iterate over the 41 rows of `edge_keys` in order. Resolve each key through
+   `node_names`, then reassign `causal_graph` from
+   `CausalGraph::addCausal(causalGraph = causal_graph, cause = ...,
+   effect = ...)`. Leave `evidence` at its default.
+5. Reassign `causal_graph` from `CausalGraph::setExposure()` with
+   `causalGraph = causal_graph` and `node =` the value for `choice`.
+   Similarly call `CausalGraph::setOutcome()` with the value for `bleed`.
+   The installed API argument names are `causalGraph` and `node`.
+6. Leave `causal_graph` available in the R session after the chunk executes.
+   Do not call `setUnobserved()`, graph adjustment functions, or
+   `validateCausalGraph()`; the latter expects phenotype bindings.
+
+**Dependencies:** installed CausalGraph from the existing renv environment;
+the source conversation is the human-readable specification, not a runtime
+dependency. Errors from package calls should propagate; do not silently skip
+nodes or edges.
+
+## Execution Checklist
+
+1. [ ] Create `report.qmd` with the specified YAML, section heading and
+   concise study and simplification context.
+2. [ ] Add the executable R chunk and the exact 20-entry named node vector.
+3. [ ] Add the exact 41 ordered edge pairs and construct the graph by calling
+   `emptyCausalGraph()`, `addNode()` and `addCausal()` as specified.
+4. [ ] Set only the exposure and outcome roles using `setExposure()` and
+   `setOutcome()`; leave all concept and binding metadata unspecified.
+5. [ ] In a temporary R verification session, execute the chunk and compare
+   `causal_graph$constructs()$name` and the `(cause, effect)` pairs in
+   `causal_graph$edges()` against the complete tables above as sets. Assert
+   20 unique nodes, 41 unique edges, and no extra nodes or edges.
+6. [ ] Verify `causal_graph$roles()` contains exactly one exposure,
+   `NSAID initiation choice`, and one outcome, `True GI bleeding within 365
+   days`, with no other assigned roles. Check
+   `caugi::is_dag(cg = causal_graph$caugiGraph(), force_check = TRUE)` is
+   `TRUE`. Explicitly verify the four excluded arrows above are absent.
+7. [ ] Run `quarto render report.qmd` from the project root and confirm the
+   graph-construction chunk executes successfully without external data.
+   Do not commit generated render artifacts unless already tracked.
