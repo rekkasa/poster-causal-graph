@@ -21,8 +21,8 @@ specification, build an oracle or OMOP view, and query the adjustment diagnostic
 [`causal-graphs.qmd`](../causal-graphs.qmd) is the structural scientific
 report. [`report.qmd`](../report.qmd) is a separate simplified demonstration
 with clinical exposure and outcome endpoints and a separate measurement sketch.
-The project does not generate cohorts, validate phenotypes, fit models, or
-estimate effects.
+The project also generates synthetic recorded cohorts; it does not validate
+phenotypes, fit models, or estimate effects.
 
 ## How it works
 
@@ -45,19 +45,34 @@ estimate effects.
 5. [`tests/check-causal-graphs.R`](../tests/check-causal-graphs.R) checks
    provenance, topology, roles, mechanism paths, diagnostics, and failures.
 6. [`report.qmd`](../report.qmd) independently defines a simplified graph with
-   `CausalGraph`: its exposure is clinical NSAID initiation choice, and its
-   outcome is true GI bleeding on days 1–365 after initiation. Prior histories
-   and active exposures are treated as observed. A baseline-only backdoor
-   query checks its illustrative adjustment set, and a separate sketch
-   describes recorded measurements. It does not call the full graph builder or
-   its diagnostic. Its Graphviz layout requires `dot` with JSON output support.
+   `CausalGraph`. Its endpoints are `NSAID initiation choice` and
+   `GI bleed within 365 days`, which represents true GI bleeding on days 1–365
+   after clinical initiation. Prior histories and active exposures are treated
+   as observed. The report checks baseline adjustment on a clone that masks
+   the active follow-up exposures. A separate Mermaid sketch shows how dated
+   events and observation produce the recorded index and outcome.
+7. [`scripts/generate_simulated_cohorts.R`](../scripts/generate_simulated_cohorts.R)
+   reads the YAML population size and the validated frozen graph specification,
+   writes an effective JSON, and calls `omopsimR` to generate Parquet. It
+   materializes CDM data in DuckDB without loading oracle tables. It then
+   builds recorded cohorts transactionally, validates follow-up and summaries,
+   and publishes a database, CSV, effective JSON, and Parquet output.
+   [`tests/check-simulated-cohorts.R`](../tests/check-simulated-cohorts.R)
+   exercises in-memory fixtures and an optional small end-to-end simulation.
 
 The lockfile pins R 4.6.1, CRAN `caugi` 1.4.0, and
 `rekkasa/CausalGraph` at `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`.
 The simulator source is `egillax/omopsim` at
 `6705c783f294bec274325bd7cc76474c6d104ab4`. The graph workflow reads the
 frozen JSON; it does not load Python, `omopsimR`, or a database.
-Restore the project with `renv::restore()` before running examples.
+The separate pilot-generation workflow reads `config/simulation.yaml` for the
+population size, derives `effective-omopsim-spec.json` by changing only
+`population.n`, and records the effective JSON byte hash in the cohort summary.
+Restore the project with `renv::restore()` before running examples. Simulation
+also requires the separately installed pinned `omopsimR` from a full upstream
+checkout; the generator does not verify its source revision. The
+development installer [`scripts/install_omopsimR.sh`](../scripts/install_omopsimR.sh)
+installs upstream `main` instead, which is not guaranteed to reproduce the pin.
 
 ## Design decisions
 
@@ -88,52 +103,147 @@ Restore the project with `renv::restore()` before running examples.
   index differences, and the recorded outcome. Neither the sketch nor the
   simplified graph replaces the full structural diagnostic, which retains
   simulator-specific unmeasured confounders.
+- The recorded cohort uses the first eligible single-arm initiation, adult age,
+  prior osteoarthritis, continuous baseline observation and a 365-day study-drug
+  washout. Follow-up ends at the earliest of day 365, observation end, or
+  recorded death. Summary event percentages describe recorded outcomes among
+  eligible people, not cumulative incidence. Oracle Parquet is retained for
+  future validation but excluded from the analysis database.
+- A fresh output path, exclusive sibling lock, and same-parent staging and
+  rename protect completed simulation output from accidental replacement.
+  Failures before publication remove the run's staging directory and lock.
 
 The study definition, detailed evidence, grouped mechanisms, and limitations
-are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The implementation
-plan is in
-[`TASKS/001-define-causal-graphs.qmd`](TASKS/001-define-causal-graphs.qmd).
+are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The original
+implementation plans cover the
+[simulator-informed graph](TASKS/001-define-causal-graphs.qmd) and the
+[clinical demonstration](TASKS/002-define-report-dag.qmd).
 
 ## Symbol inventory
 
-The table inventories named definitions in the project source. Visibility is
-conventional: project entry points are sourced functions, not package exports;
-dot-prefixed helpers are implementation details. There are no project-defined
-S3, S4, or R6 classes or method registrations. The graphs returned by the
-builder are instances of the dependency's `CausalGraph` R6 class.
+The project has no package exports, re-exports, classes, or method
+registrations. The graph builder returns instances of the dependency's
+`CausalGraph` R6 class. The vendored `renv` bootstrap is outside this inventory.
+
+### Graph workflow
+
+The three sourced entry points are `read_graph_spec()`, `build_causal_graph()`,
+and `summarise_adjustment()`. `validate_graph_spec()` is also callable for
+in-memory validation and runs inside each entry point.
 
 | Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
 |---|---|---|---|---|---|
-| `read_graph_spec` | Project entry point | Read and validate graph files | `graph_dir = "graph"` | Validated list and SHA-256; reads files, errors on invalid input | `R/define_causal_graphs.R` |
-| `validate_graph_spec` | Project entry point | Validate in-memory graph tables and configuration | `nodes`, `edges`, `simulator_spec`; optional label strings | Invisibly `TRUE`, or error | `R/define_causal_graphs.R` |
-| `build_causal_graph` | Project entry point | Build a view and check its DAG | Validated `spec`, `view`, `compact = FALSE` | Fresh `CausalGraph` R6 object; checks loaded package provenance | `R/define_causal_graphs.R` |
-| `summarise_adjustment` | Project entry point | Query baseline-only adjustment without modifying the source graph | Full `graph`, matching `spec` | Three-row strategy data frame with list-column and reasons | `R/define_causal_graphs.R` |
-| `.abort` | Internal helper | Emit formatted validation errors | Message and formatting arguments | Stops without call in error | `R/define_causal_graphs.R` |
-| `.sha256_file` | Internal helper | Hash committed specification bytes | File path | Lowercase character hash; reads file | `R/define_causal_graphs.R` |
-| `.read_graph_csv` | Internal helper | Read exact CSV schema | Path, expected columns, label | Character data frame or error | `R/define_causal_graphs.R` |
-| `.coerce_integer_column` | Internal helper | Parse nullable positive concept IDs | Values, field, label | Integer vector or error | `R/define_causal_graphs.R` |
-| `.coerce_logical_column` | Internal helper | Parse explicit logical fields | Values, field, label | Logical vector or error | `R/define_causal_graphs.R` |
-| `.empty_to_na` | Internal helper | Normalize blank strings | Character vector | Character vector | `R/define_causal_graphs.R` |
-| `.coerce_nodes` | Internal helper | Convert and normalize node fields | Character node table and label | Typed data frame | `R/define_causal_graphs.R` |
-| `.coerce_edges` | Internal helper | Normalize edge fields | Character edge table and label | Data frame | `R/define_causal_graphs.R` |
-| `.spec_value` | Internal helper | Traverse nested configuration | List and key path | Value or `NULL` | `R/define_causal_graphs.R` |
-| `.check_spec_value` | Internal helper | Check a scalar configuration value | Spec, path, expected, label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.check_spec_length` | Internal helper | Check configuration vector length | Spec, path, expected length, label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.check_spec_empty` | Internal helper | Check disabled or empty settings | Spec and path | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.validate_simulator_spec` | Internal helper | Check selected simulator configuration | Parsed JSON list | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.validate_nodes` | Internal helper | Validate keys, roles, timing, access, and anchors | Node table; optional label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.validate_edges` | Internal helper | Validate pairs, evidence, and choice-parent timing | Edge and node tables; optional label | Invisibly `TRUE` or error | `R/define_causal_graphs.R` |
-| `.check_causalgraph_provenance` | Internal helper | Verify loaded namespace metadata | Expected SHA, default project pin | Invisible DESCRIPTION fields or error | `R/define_causal_graphs.R` |
-| `.has_directed_path` | Internal helper | Check reachability in an edge table | Edges, source, target | Logical | `R/define_causal_graphs.R` |
-| `.build_view_nodes` | Internal helper | Select full or compact induced topology | Spec and compact flag | Node and edge tables | `R/define_causal_graphs.R` |
-| `.adjacency_table` | Internal helper | Extract graph topology | Graph | Cause/effect data frame | `R/define_causal_graphs.R` |
-| `.summarise_adjustment` | Internal helper | Validate and format engine strategies | Graph, spec, query clone, endpoints | Strategy data frame or error | `R/define_causal_graphs.R` |
+| `read_graph_spec` | Entry point | Read and validate graph files | Single directory path, `graph_dir = "graph"` | Reads two CSVs and JSON; returns validated list and SHA-256 | `../R/define_causal_graphs.R` |
+| `build_causal_graph` | Entry point | Build a view and check that it is a simple DAG | Validated `spec`, `view` equal to `"oracle"` or `"omop"`, `compact = FALSE` | Fresh mutable `CausalGraph`; checks loaded package provenance | `../R/define_causal_graphs.R` |
+| `summarise_adjustment` | Entry point | Query baseline-only adjustment on a deep clone | Full `CausalGraph` and matching `spec` | Three-row data frame with `strategy`, `status`, `nodes` (list-column), and `reason`; leaves input graph unchanged | `../R/define_causal_graphs.R` |
+| `validate_graph_spec` | Callable validator | Validate in-memory graph tables and configuration | `nodes` and `edges` data frames, named `simulator_spec` list, `nodes_label = "graph/nodes.csv"`, `edges_label = "graph/edges.csv"` | Invisibly `TRUE`, or error | `../R/define_causal_graphs.R` |
+| `.abort` | Internal helper | Emit formatted validation errors | Format string and `...` | Stops without displaying the call | `../R/define_causal_graphs.R` |
+| `.sha256_file` | Internal helper | Hash specification bytes | File path | Reads the file and returns a lowercase hexadecimal string | `../R/define_causal_graphs.R` |
+| `.read_graph_csv` | Internal helper | Read a CSV with exact column names and order | Path, expected column names, label | Character data frame or error | `../R/define_causal_graphs.R` |
+| `.coerce_integer_column` | Internal helper | Parse nullable positive concept IDs | Character values, field, label | Integer vector or error | `../R/define_causal_graphs.R` |
+| `.coerce_logical_column` | Internal helper | Parse explicit `TRUE` and `FALSE` values | Character values, field, label | Logical vector or error | `../R/define_causal_graphs.R` |
+| `.empty_to_na` | Internal helper | Replace blanks with missing values | Character vector | Character vector | `../R/define_causal_graphs.R` |
+| `.coerce_nodes` | Internal helper | Normalize text and parse flags and concept IDs | Character node table and label | Typed data frame | `../R/define_causal_graphs.R` |
+| `.coerce_edges` | Internal helper | Normalize edge fields | Character edge table and label | Character data frame | `../R/define_causal_graphs.R` |
+| `.spec_value` | Internal helper | Traverse nested configuration | List and character key path | Value or `NULL` | `../R/define_causal_graphs.R` |
+| `.check_spec_value` | Internal helper | Check an exact scalar configuration value | Spec, path, expected scalar; unused `label` argument | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.check_spec_length` | Internal helper | Check a configuration setting's length | Spec, path, expected length; unused `label` argument | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.check_spec_empty` | Internal helper | Check that a setting is absent or empty | Spec and path | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.validate_simulator_spec` | Internal helper | Check the selected simulator configuration | Parsed JSON list | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.validate_nodes` | Internal helper | Validate keys, roles, timing, access, and anchors | Node data frame; `label = "graph/nodes.csv"` | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.validate_edges` | Internal helper | Validate pairs, evidence, and choice-parent timing | Edge and node data frames; `label = "graph/edges.csv"` | Invisibly `TRUE` or error | `../R/define_causal_graphs.R` |
+| `.check_causalgraph_provenance` | Internal helper | Verify metadata of the loaded dependency | `expected_sha = .causalgraph_pin` | Invisible named `DESCRIPTION` fields or error | `../R/define_causal_graphs.R` |
+| `.has_directed_path` | Internal helper | Check reachability | Edge table and `from` and `to` node names | Logical scalar | `../R/define_causal_graphs.R` |
+| `.build_view_nodes` | Internal helper | Select full or compact induced topology | Spec and logical `compact` flag | List of node and edge tables | `../R/define_causal_graphs.R` |
+| `.adjacency_table` | Internal helper | Extract graph topology | `CausalGraph` | Two-column `cause` and `effect` data frame | `../R/define_causal_graphs.R` |
+| `.summarise_adjustment` | Internal helper | Validate and format engine strategies | Spec, masked `query_graph`, exposure and outcome names; unused `graph` argument | Strategy data frame or error | `../R/define_causal_graphs.R` |
+| `.causalgraph_pin` | Internal constant | Pin the graph engine revision | Character SHA | Used in the loaded namespace check | `../R/define_causal_graphs.R` |
+| `.omopsim_pin` | Internal constant | Record the simulator source revision | Character SHA | Included in graph descriptions | `../R/define_causal_graphs.R` |
+| `.nsaid_exposure` | Internal constant | Name the structural exposure | `"NSAID choice"` | Used to assign and check the exposure role | `../R/define_causal_graphs.R` |
+| `.gi_outcome` | Internal constant | Name the structural outcome | `"True GI bleed within 365 days"` | Used to assign and check the outcome role | `../R/define_causal_graphs.R` |
+| `.node_columns` | Internal constant | Define the node table schema | Ordered character columns | Used during CSV loading and validation | `../R/define_causal_graphs.R` |
+| `.edge_columns` | Internal constant | Define the edge table schema | Ordered character columns | Used during CSV loading and validation | `../R/define_causal_graphs.R` |
+| `.node_layers` | Internal constant | List allowed construct layers | Character vector | Used during node validation | `../R/define_causal_graphs.R` |
+| `.node_timings` | Internal constant | List allowed timing categories | Character vector | Used during node validation | `../R/define_causal_graphs.R` |
+| `.node_roles` | Internal constant | List allowed structural roles | Character vector | Used during node validation | `../R/define_causal_graphs.R` |
+| `.oracle_access_values` | Internal constant | List allowed oracle access categories | Character vector | Used during node validation | `../R/define_causal_graphs.R` |
+| `.edge_bases` | Internal constant | List allowed edge evidence categories | Character vector | Used during edge validation | `../R/define_causal_graphs.R` |
+| `.omop_domains` | Internal constant | List accepted OMOP domains | Character vector | Used to check node concept anchors | `../R/define_causal_graphs.R` |
 
-The test script additionally defines `assert_true`, `expect_error`,
-`edge_exists`, `parents_of`, `has_directed_path`, `toy_node`, `toy_edge`, and
-`toy_spec` as script-local test helpers; sourcing the test script executes
-the checks. The report defines `format_adjustment` and `compact_unavailable`
-inside its setup chunk for presentation only.
+### Simulation workflow
+
+Sourcing the generator defines these functions without running the CLI. Paths
+are relative to the project root unless absolute. The pinned simulator
+installation is an operator responsibility, not a provenance check.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `run_simulation` | Entry point | Generate and publish the recorded pilot | `out_dir = "simulation-output/gp-pilot"`, `config_path = "config/simulation.yaml"` | Invisibly returns output paths and effective and base hashes; prints counts and writes output | `../scripts/generate_simulated_cohorts.R` |
+| `read_simulation_config` | Callable helper | Validate population configuration | YAML path, default `config/simulation.yaml` | List containing integer `population_size` or error | `../scripts/generate_simulated_cohorts.R` |
+| `write_effective_simulator_spec` | Callable helper | Produce and hash effective JSON | Base JSON path, population size, output path | Writes JSON; returns SHA-256 string | `../scripts/generate_simulated_cohorts.R` |
+| `parse_simulation_args` | CLI helper | Resolve positional paths | Character vector of zero to two arguments | Named output and configuration paths or error | `../scripts/generate_simulated_cohorts.R` |
+| `build_recorded_cohorts` | Callable helper | Select and validate recorded cohorts | Open DuckDB connection and calendar start and end `Date`s | Invisibly `NULL`; transactionally writes results tables or errors | `../scripts/generate_simulated_cohorts.R` |
+| `summarise_recorded_cohorts` | Callable helper | Summarize arms and pooled cohort | Connection, nonnegative source count, spec hash | Three-row data frame or error | `../scripts/generate_simulated_cohorts.R` |
+| `stop_with` | Internal helper | Raise an error without its call | Message | Stops execution | `../scripts/generate_simulated_cohorts.R` |
+| `coerce_population_size` | Internal helper | Validate a population count | Numeric value and label | Positive integer or error | `../scripts/generate_simulated_cohorts.R` |
+| `.skip_json_whitespace` | Internal helper | Advance past JSON whitespace | Raw bytes and position | Next byte position | `../scripts/generate_simulated_cohorts.R` |
+| `.scan_json_string` | Internal helper | Find the end of a JSON string | Raw bytes, position, label | Next byte position or error | `../scripts/generate_simulated_cohorts.R` |
+| `.scan_json_value` | Internal helper | Traverse a JSON value | Raw bytes, position, label | Next byte position or error | `../scripts/generate_simulated_cohorts.R` |
+| `.find_json_member_span` | Internal helper | Locate a nested object member | Raw bytes, position, key path, label | List of byte span and end position or error | `../scripts/generate_simulated_cohorts.R` |
+| `.find_json_value_span` | Internal helper | Locate a required JSON value | Raw bytes, key path, label | Two byte offsets or error | `../scripts/generate_simulated_cohorts.R` |
+| `.build_effective_simulator_spec` | Internal helper | Replace only the population value | Base JSON path and population size | Effective raw bytes or error; preserves other bytes | `../scripts/generate_simulated_cohorts.R` |
+| `path_exists_or_symlink` | Internal helper | Detect occupied output paths | Path | Logical, including dangling symlinks | `../scripts/generate_simulated_cohorts.R` |
+| `table_exists` | Internal helper | Check a database table | Connection, schema and table names | Logical | `../scripts/generate_simulated_cohorts.R` |
+| `close_connection_safely` | Internal helper | Close an open connection | Connection or `NULL` | Invisibly `NULL`; suppresses disconnect errors | `../scripts/generate_simulated_cohorts.R` |
+| `coerce_spec_date` | Internal helper | Parse a simulator calendar date | Value and field label | `Date` or error | `../scripts/generate_simulated_cohorts.R` |
+| `validate_follow_up_rows` | Internal helper | Check recorded follow-up invariants | Connection and SQL table name | Invisibly `TRUE` or error | `../scripts/generate_simulated_cohorts.R` |
+| `.json_whitespace_bytes` | Internal constant | Recognize JSON whitespace | Raw byte vector | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_quote_byte` | Internal constant | Recognize string delimiter | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_backslash_byte` | Internal constant | Recognize string escapes | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_open_object_byte` | Internal constant | Recognize object start | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_close_object_byte` | Internal constant | Recognize object end | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_open_array_byte` | Internal constant | Recognize array start | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_close_array_byte` | Internal constant | Recognize array end | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_comma_byte` | Internal constant | Recognize member separators | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+| `.json_colon_byte` | Internal constant | Recognize key separators | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+
+### Report and test helpers
+
+Rendering the detailed report or running the test script executes their
+workflows. The clinical report defines its graph inline and has no named
+helper functions.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `format_adjustment` | Report helper | Format engine results for display | Strategy data frame | Display table with explicit `{}` for a valid empty set | `../causal-graphs.qmd` |
+| `compact_unavailable` | Report helper | List unobserved constructs in a compact graph | `CausalGraph` and `view` | Character vector of unobserved node names in either view | `../causal-graphs.qmd` |
+| `assert_true` | Test helper | Require a true condition | Condition and failure message | Invisibly `TRUE` or error | `../tests/check-causal-graphs.R` |
+| `expect_error` | Test helper | Check a failing expression's error message | Expression, regex pattern, failure message | Evaluates expression; invisibly `TRUE` on a match or errors | `../tests/check-causal-graphs.R` |
+| `edge_exists` | Test helper | Test for a particular edge | Edge table, cause and effect node names | Logical scalar | `../tests/check-causal-graphs.R` |
+| `parents_of` | Test helper | Find immediate parents of a node | Edge table and node name | Character vector of parent names | `../tests/check-causal-graphs.R` |
+| `has_directed_path` | Test helper | Check reachability independently of the builder | Edge table and `from` and `to` node names | Logical scalar | `../tests/check-causal-graphs.R` |
+| `toy_node` | Test fixture constructor | Make a structural node row | Node name and timing; `role = "none"`, `cdm_field = NA_character_`, `oracle_access = "internal"`, `oracle_source = "toy"`, `baseline_candidate = FALSE` | One-row node data frame | `../tests/check-causal-graphs.R` |
+| `toy_edge` | Test fixture constructor | Make a directed edge row | Cause and effect node names | One-row edge data frame | `../tests/check-causal-graphs.R` |
+| `toy_spec` | Test fixture constructor | Assemble a hand-checkable graph spec | Lists of node and edge rows, parsed simulator spec | Spec list with combined tables and a placeholder hash | `../tests/check-causal-graphs.R` |
+| `assert_true` | Test helper | Require a true condition | Condition and message | Invisibly `TRUE` or error | `../tests/check-simulated-cohorts.R` |
+| `expect_error` | Test helper | Match an expected error | Expression, regex and message | Invisibly `TRUE` or error | `../tests/check-simulated-cohorts.R` |
+| `assert_numeric_equal` | Test helper | Compare numeric values | Actual, expected, message; tolerance `1e-12` | Invisibly `TRUE` or error | `../tests/check-simulated-cohorts.R` |
+| `assert_dates_equal` | Test helper | Compare dates | Actual, expected, message | Invisibly `TRUE` or error | `../tests/check-simulated-cohorts.R` |
+| `date_text` | Test helper | Format a date | Date value | ISO date string | `../tests/check-simulated-cohorts.R` |
+| `new_fixture_connection` | Test fixture constructor | Create empty CDM and results tables | None | Open in-memory DuckDB connection | `../tests/check-simulated-cohorts.R` |
+| `add_person` | Test fixture helper | Insert a person | Connection, ID; female and 1980-01-01 birth by default | Invisibly `NULL`; inserts row | `../tests/check-simulated-cohorts.R` |
+| `add_observation_period` | Test fixture helper | Insert observation | Connection, ID, start and end dates | Invisibly `NULL`; inserts row | `../tests/check-simulated-cohorts.R` |
+| `add_condition` | Test fixture helper | Insert a diagnosis | Connection, ID, concept ID and date | Invisibly `NULL`; inserts row | `../tests/check-simulated-cohorts.R` |
+| `add_drug` | Test fixture helper | Insert drug exposure | Connection, ID, concept ID, start; end defaults to start | Invisibly `NULL`; inserts row | `../tests/check-simulated-cohorts.R` |
+| `add_death` | Test fixture helper | Insert a death | Connection, ID and date | Invisibly `NULL`; inserts row | `../tests/check-simulated-cohorts.R` |
+| `add_vocab_anchors` | Test fixture helper | Insert drug mappings | Connection | Invisibly `NULL`; inserts vocabulary rows | `../tests/check-simulated-cohorts.R` |
+| `add_standard_person` | Test fixture helper | Add a typical eligible person | Connection, ID and drug; defaults for dates, sex and observation | Invisibly `NULL`; inserts fixture rows | `../tests/check-simulated-cohorts.R` |
+| `expected_row` | Test fixture constructor | Build an expected follow-up row | ID, cohort ID, arm, index; optional demographic, event and history values | One-row data frame | `../tests/check-simulated-cohorts.R` |
+| `build_comprehensive_fixture` | Test fixture constructor | Assemble boundary-case cohort data | None | Open populated in-memory connection | `../tests/check-simulated-cohorts.R` |
+| `expected_comprehensive_rows` | Test fixture constructor | Define expected selected people | None | Ordered follow-up data frame | `../tests/check-simulated-cohorts.R` |
+| `expected_summary_from_rows` | Test fixture helper | Independently calculate summary | Expected rows, source count and hash | Three-row data frame | `../tests/check-simulated-cohorts.R` |
+| `write_config` | Test helper | Write a temporary YAML fixture | Character lines | Invisibly returns path; writes to script's temporary file | `../tests/check-simulated-cohorts.R` |
+| `file_sha256` | Test helper | Hash a file's bytes | File path | SHA-256 string | `../tests/check-simulated-cohorts.R` |
 
 ## Examples
 
@@ -144,7 +254,9 @@ inside its setup chunk for presentation only.
 | Compact display and plotting | [Compact view](#compact-view) |
 | Baseline-only diagnostic: `summarise_adjustment` | [Adjustment diagnostic](#adjustment-diagnostic) |
 | Validation failure and test fixtures | [Validation and maintainer checks](#validation-and-maintainer-checks) |
-| Simplified clinical and measurement views | [Validation and maintainer checks](#validation-and-maintainer-checks) |
+| Simplified clinical DAG, baseline adjustment check, and measurement sketch | [Render the reports](#render-the-reports) |
+| Simulation configuration and effective JSON | [Configure a simulation](#configure-a-simulation) |
+| Recorded cohort generation, `run_simulation`, `build_recorded_cohorts`, `summarise_recorded_cohorts` | [Simulation and cohort checks](#simulation-and-cohort-checks) |
 
 The chunks use the restored project library and run without a CDM. When Quarto
 renders this file, setup configures the project root for subsequent chunks.
@@ -185,6 +297,9 @@ cat(
 
 ### Build and compare views
 
+The full views share the same edges and differ in which constructs are
+marked unobserved.
+
 ```{r}
 #| dev: ragg_png
 oracle_graph <- build_causal_graph(
@@ -199,6 +314,10 @@ stopifnot(
   identical(
     x = oracle_graph$edges(),
     y = omop_graph$edges()
+  ),
+  !identical(
+    x = oracle_graph$roles(),
+    y = omop_graph$roles()
   )
 )
 oracle_graph
@@ -240,6 +359,12 @@ omop_adjustment <- summarise_adjustment(
   graph = omop_graph,
   spec = spec
 )
+stopifnot(
+  oracle_adjustment$status[oracle_adjustment$strategy == "backdoor"] ==
+    "available",
+  omop_adjustment$status[omop_adjustment$strategy == "backdoor"] ==
+    "unavailable"
+)
 oracle_adjustment
 omop_adjustment
 ```
@@ -256,31 +381,115 @@ validation_message <- tryCatch(
     edges = invalid_edges,
     simulator_spec = spec$simulator_spec
   ),
-  error = function(error) conditionMessage(c = error)
+  error = conditionMessage
+)
+stopifnot(
+  endsWith(
+    x = validation_message,
+    suffix = "Unknown construct."
+  )
 )
 validation_message
 ```
 
-Run the complete checks and render the scientific report from the project
-root:
+Run the full checks from the project root. They include hand-checkable
+fixtures for an available nonempty adjustment set, a valid empty set, and an
+unavailable set with a reason, as well as a graph that fails cycle validation.
 
 ```sh
 Rscript tests/check-causal-graphs.R
-quarto render causal-graphs.qmd
-quarto render report.qmd
 ```
 
-The second render produces the independent Graphviz demonstration described
-above; it requires `dot` on `PATH`.
+### Render the reports
+
+Run both reports from the project root. The detailed report shows the full
+specification and both adjustment diagnostics. The clinical report checks
+that age at initiation and recorded prior peptic ulcer disease form its
+baseline backdoor set, then displays the clinical DAG and the separate Mermaid
+measurement sketch.
+The clinical figure also requires Graphviz `dot` with JSON output support.
+
+```sh
+quarto render causal-graphs.qmd --to html --execute --no-cache
+quarto render report.qmd --to html --execute --no-cache
+```
+
+### Configure a simulation
+
+This example sources the generator into a separate environment and writes only
+a temporary effective specification; it does not require `omopsimR`.
+
+```{r}
+#| dev: ragg_png
+simulation <- new.env(
+  parent = globalenv()
+)
+source(
+  file = "scripts/generate_simulated_cohorts.R",
+  local = simulation
+)
+simulation_config <- simulation$read_simulation_config()
+effective_path <- tempfile(
+  fileext = ".json"
+)
+effective_hash <- simulation$write_effective_simulator_spec(
+  base_spec_path = "graph/omopsim-spec.json",
+  population_size = 37L,
+  output_path = effective_path
+)
+effective_spec <- jsonlite::fromJSON(
+  txt = effective_path,
+  simplifyVector = FALSE
+)
+stopifnot(
+  simulation_config$population_size == 10000L,
+  effective_spec$population$n == 37L,
+  nchar(x = effective_hash) == 64L
+)
+cat(
+  "Configured source population:", simulation_config$population_size,
+  "\nExample effective population:", effective_spec$population$n,
+  "\nEffective SHA-256:", effective_hash, "\n"
+)
+unlink(
+  x = effective_path
+)
+```
+
+### Simulation and cohort checks
+
+From the project root, run the fixture checks. They exercise eligibility,
+follow-up, summary, invalid configuration, and output safety. If `omopsimR`
+is installed, they also generate a 12-person dataset in a temporary directory.
+The full generation command requires the pinned native simulator and a fresh
+output path; it is intentionally not run during the overview render.
+
+```sh
+Rscript tests/check-simulated-cohorts.R
+Rscript scripts/generate_simulated_cohorts.R simulation-output/my-run
+```
+
+See the [simulation setup and output documentation](../README.md#run-a-simulation)
+for the installation, alternate YAML configuration, and output layout.
 
 ## What changed and why
 
+- **2026-12-16:** Added YAML-controlled source population size and per-run
+  effective JSON hashing, preserving all other frozen settings
+  ([`a917f8a`](https://github.com/rekkasa/poster-causal-graph/commit/a917f8a)).
+- **2026-12-15:** Added synthetic recorded-cohort generation and fixture
+  checks, keeping oracle data out of the analysis database
+  ([`e483d33`](https://github.com/rekkasa/poster-causal-graph/commit/e483d33)).
+- **2026-12-15:** Shortened the clinical DAG outcome label to
+  `GI bleed within 365 days` ([`b78afbe`](https://github.com/rekkasa/poster-causal-graph/commit/b78afbeb0b4271a0e906877838442e360a45fcd7)).
+  It still denotes true clinical
+  bleeding; the measurement sketch labels the recorded outcome separately.
 - **2026-12-15:** Removed the catch-all latent node from the simplified graph,
   treated prior histories and active exposures as observed, and checked a
   baseline adjustment set under the illustrative graph's assumptions.
 - **2026-12-15:** Reframed the simplified demonstration around clinical
-  treatment and true bleeding, with a separate dated measurement sketch.
-  The simulator-informed graph and its diagnostic are unchanged.
+  treatment and true bleeding, with a separate Mermaid sketch showing why
+  dated events and the recorded index are needed to derive the OMOP outcome.
 - **2026-12-15:** Updated the simplified demonstration to highlight the
   recorded NSAID index and recorded GI bleed because analyses use only the
   generated OMOP database. True bleeding remains an unobserved clinical

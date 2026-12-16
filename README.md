@@ -82,43 +82,95 @@ Rscript -e 'omopsimR::omopsimInfo()'
 
 The `backend` field should report `"extendr"`.
 
-## Generate the pilot
+## Run a simulation
 
-Configure the number of simulated people in
-[`config/simulation.yaml`](config/simulation.yaml), which supplies the default
-10,000-person pilot:
+### 1. Prepare the environment
+
+From the project root, restore the R dependencies and install the pinned
+`omopsimR` revision as described in [Install pinned `omopsimR`](#install-pinned-omopsimr).
+The graph-only setup is not sufficient for simulation: the generator needs the
+`omopsimR` native engine as well as the packages in `renv.lock`.
+
+Optionally, check the simulation workflow before generating your dataset:
+
+```sh
+Rscript tests/check-simulated-cohorts.R
+```
+
+These checks use in-memory DuckDB fixtures and, when `omopsimR` is installed,
+also generate a small temporary dataset.
+
+### 2. Choose the population size
+
+Edit [`config/simulation.yaml`](config/simulation.yaml) to set the number of
+people in the source OMOP database. The committed default is:
 
 ```yaml
 population_size: 10000
 ```
 
-The value must be a positive whole number and controls the number of rows in
-`main.person`. Every other simulation setting, including the seed and calendar
-bounds, still comes from `graph/omopsim-spec.json`.
+The value must be a positive whole number no larger than 2,147,483,647. It
+controls the number of rows in `main.person`, not the number of people who
+qualify for the study cohorts. Larger populations require more time, memory,
+and disk space. Every other simulation setting, including the seed and calendar
+bounds, comes from `graph/omopsim-spec.json`.
 
-Run the simulation from the project root:
+### 3. Generate the data
+
+From the project root, run:
 
 ```sh
-Rscript tests/check-simulated-cohorts.R
 Rscript scripts/generate_simulated_cohorts.R
+```
+
+This uses `config/simulation.yaml` and writes the generated database, summary,
+and Parquet files to `simulation-output/gp-pilot/`. The command prints the
+number of generated people and eligible cohort members and the output paths.
+
+To select a different output directory while using the default configuration:
+
+```sh
 Rscript scripts/generate_simulated_cohorts.R simulation-output/my-run
+```
+
+To keep multiple population-size configurations, create another YAML file and
+pass it as the second argument. For example:
+
+```sh
+printf 'population_size: 50000\n' > config/larger-simulation.yaml
 Rscript scripts/generate_simulated_cohorts.R \
   simulation-output/larger-run config/larger-simulation.yaml
 ```
 
-The first command runs standalone fixture checks against in-memory DuckDB
-databases without generating patients. When the pinned `omopsimR` is installed,
-it also runs a small end-to-end simulation in a temporary directory. The
-default output directory for the configured pilot is
-`simulation-output/gp-pilot/`; the optional first script argument selects a
-new output directory, relative to the project root or absolute. An optional
-second argument selects an alternate YAML configuration file. Invalid,
-missing, duplicate, or unknown configuration fields are rejected before any
-output is created.
+The general command is:
+
+```text
+Rscript scripts/generate_simulated_cohorts.R [out_dir] [config_path]
+```
+
+Both paths may be absolute or relative to the project root. If omitted,
+`out_dir` defaults to `simulation-output/gp-pilot` and `config_path` defaults
+to `config/simulation.yaml`. To provide a custom configuration, also supply an
+output directory as the first argument. Invalid, missing, duplicate, or
+unknown configuration fields are rejected before any output is created.
+
+### 4. Review the output
+
+Open `cohort_summary.csv` in the selected output directory, for example:
+
+```sh
+cat simulation-output/my-run/cohort_summary.csv
+```
+
+The summary reports source population size, eligible cohort counts, and
+recorded outcomes. The database and the exact simulator specification used for
+the run are in the same directory; see [Output layout](#output-layout) below.
 
 Each run derives a per-run simulator specification from the frozen JSON that
 changes only `population.n`. The derived file and the effective hash are
 recorded in the output so the run can be reproduced.
+
+### Output safety
 
 Generation requires a fresh output path. The script rejects an existing final
 path (including a dangling symlink), reserves the name with an exclusive
