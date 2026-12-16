@@ -1,0 +1,358 @@
+---
+title: "Code implementation plan: generate the synthetic NSAID study"
+format:
+  gfm:
+    toc: true
+---
+
+# Code implementation plan: generate the synthetic NSAID study
+
+## Overview
+
+Implement `scripts/generate_simulated_cohorts.R` to run the exact simulation behind
+[`causal-graphs.qmd`](../../causal-graphs.qmd), create the recorded celecoxib and
+pooled non-selective NSAID cohorts, and write a descriptive CSV. Use `omopsimR`
+to generate Parquet, then use DuckDB SQL from R to derive the study tables and
+summary. Keep the paired oracle Parquet files available for future validation;
+derive all study results from the OMOP CDM.
+
+## Assumptions
+
+- The first run is the frozen **10,000-person GP pilot**. The script accepts an
+  optional output directory, but population size, seed and other simulation
+  settings come only from the committed specification.
+- Persist two exposure cohorts and one table containing recorded follow-up and
+  the endpoint for each cohort member. No separate all-person outcome cohort
+  is needed for this follow-up definition.
+- Include arm-level and pooled feasibility statistics in one CSV. Event
+  percentages use all eligible people as the denominator and are descriptive;
+  they are not 365-day cumulative-incidence estimates.
+- Use age in elapsed days divided by 365.25, consistent with `graph/nodes.csv`;
+  apply the age cutoff as `age_years >= 18` without rounding.
+- For descriptive baseline histories (prior ulcer, GI bleed, hypertension and
+  CAD), use `[index - 365, index - 1]`. The **OA eligibility** history is any
+  recorded OA diagnosis strictly before index, with no restriction to that
+  365-day window.
+- Use a read-only source tree for the graph inputs. Use direct DuckDB SQL for
+  the recorded protocol; the upstream ATLAS definitions do not implement its
+  OA and both-arm washout rules.
+
+## Language and stack
+
+- R 4.6.1 as recorded in `renv.lock`; R entry point run with `Rscript`.
+- `omopsimR` from `egillax/omopsim` commit
+  `6705c783f294bec274325bd7cc76474c6d104ab4`, built with Cargo and Rust
+  >= 1.85. `DBI` and `duckdb` for database work and `readr` for CSV output.
+- Reuse `read_graph_spec()` from `R/define_causal_graphs.R` for validated
+  settings and the SHA-256 of the committed canonical JSON.
+- Use snake_case R names, explicit package qualification, named multiline calls
+  and informative `stop(..., call. = FALSE)` errors. Use DuckDB date arithmetic
+  on `DATE` columns; represent day offsets as integer days.
+
+## File layout
+
+```text
+project-root/
+├── scripts/
+│   └── generate_simulated_cohorts.R     (new)
+├── tests/
+│   └── check-simulated-cohorts.R        (new)
+├── .gitignore                          (modify: ignore /simulation-output/)
+├── README.md                           (modify: installation, run and outputs)
+└── renv.lock                           (modify: CRAN dependencies for script)
+```
+
+Default generated layout:
+
+```text
+simulation-output/gp-pilot/
+├── omopsim.duckdb
+├── cohort_summary.csv
+└── parquet/
+    ├── cdm/
+    └── oracle/
+```
+
+The Parquet files are the raw simulator exports. The DuckDB file contains the
+materialized CDM in `main` and the derived study tables in `results`. No oracle
+tables are loaded into this database.
+
+## Module specs
+
+### `scripts/generate_simulated_cohorts.R` — New
+
+**Responsibility:** Generate the pilot from the frozen spec, persist the two
+recorded cohorts and their follow-up, and write the summary CSV.
+
+#### `run_simulation(out_dir = "simulation-output/gp-pilot")`
+
+- **Args:** `out_dir` (`character(1)`): new output directory, relative to the
+  project root or absolute. The working directory must be the project root.
+- **Returns:** invisibly, a named `list` with `db_path`, `summary_path` and
+  `spec_sha256` (`character(1)` each); file paths are absolute.
+- **Errors:** Invalid path or working directory, existing output or in-progress
+  run for the same path, unavailable dependencies, graph/spec mismatch,
+  cohort validation failure or failed publication. Include the relevant path
+  or failed invariant in the error. An empty arm or zero recorded bleeds is a
+  valid result.
+- **Pseudocode:**
+  1. Validate the output path is nonempty and the graph spec and source file
+     exist at their project-root paths. Check the required packages, with a
+     specific README pointer if `omopsimR` is missing. Load the graph reader
+     in a dedicated environment and call `read_graph_spec()`. Take calendar
+     bounds from `spec$simulator_spec$population` and coerce to scalar `Date`.
+  2. Create and normalize the output parent. Reject an existing final path
+     (including a dangling symlink). Reserve this output name using an
+     exclusive sibling lock directory, recheck that the destination does not
+     exist, and create a unique staging directory in that same parent. On
+     exit, clean up only the lock and staging paths owned by this invocation.
+     Give a clear error if a lock exists; document handling a stale lock.
+  3. Call `omopsimR::omopsimGenerate()` with `outDir` set to the staging
+     directory, `configPath = "graph/omopsim-spec.json"`, `oracle = TRUE`, and
+     `format = "parquet"`. Check `spec_sha256` against the graph reader's hash,
+     check CDM version, DGP version and population size against the spec, and
+     verify that the expected CDM and oracle Parquet outputs exist.
+  4. Call `omopsimR::omopsimLoadParquetToDuckdb()` on the returned `parquet_dir`
+     with `dbPath` set to the staged `omopsim.duckdb`, `materialize = TRUE`,
+     `includeOracle = FALSE`, and `overwrite = FALSE`. Materialize so the DB
+     remains usable after the staged files move. Open it with `DBI`; check
+     `main.person` has the expected number of distinct IDs and exactly one row
+     per ID, and check that `oracle` is absent as a database schema.
+  5. Call `build_recorded_cohorts()`, then `summarise_recorded_cohorts()`.
+     Write `cohort_summary.csv` with `readr::write_csv()` and `na = ""`.
+     Disconnect DuckDB before publishing. Ensure connection cleanup also runs
+     on error.
+  6. Publish the entire staged directory with a same-parent rename. Check the
+     result of the rename. Report arm and event counts and the final output
+     paths, then return those paths. Never overwrite an existing run. On a
+     handled failure before publication the final directory does not appear.
+
+**Command-line entry point:** From the project root,
+`Rscript scripts/generate_simulated_cohorts.R [out_dir]`. A guarded entry point
+calls `run_simulation()` with zero or one trailing argument and shows usage
+on any other argument count. Guard the call so sourcing the script exposes
+functions for checks without running a simulation (e.g. top-level
+`sys.nframe() == 0L`).
+
+#### `build_recorded_cohorts(con, calendar_start, calendar_end)`
+
+- **Args:** `con` (open writable `DBIConnection` to DuckDB) and
+  `calendar_start`, `calendar_end` (nonmissing scalar `Date`).
+- **Returns:** invisibly `NULL`; creates `results.nsaid_follow_up` and
+  populates `results.cohort` and `results.cohort_definition`.
+- **Errors:** Missing expected tables or vocabulary mappings, invalid input
+  date ranges, existing nonempty results or inconsistent derived rows. Use a
+  single DBI transaction for creation, inserts and checks; roll back on error.
+- **Inputs:** `main.person`, `main.observation_period`,
+  `main.condition_occurrence`, `main.drug_exposure`, `main.drug_strength`,
+  `main.concept_ancestor`, `main.death`. The pinned loader creates empty
+  `results.cohort` and `results.cohort_definition` from the generated Parquet.
+  Bind calendar values as SQL dates using DBI parameters.
+- **Pseudocode:**
+  1. Build a distinct concept-to-arm map using direct ingredient IDs plus
+     product relationships from `drug_strength` and `concept_ancestor`. Map
+     1118084 to `celecoxib` (cohort ID 1) and 1124300, 1115008 and 1177480 to
+     `non_selective_nsaid` (ID 2). Validate that the bundled products
+     19029025, 40162359, 19019273 and 19019072 map as expected; fail if a drug
+     concept maps to both arms. Use distinct concept/arm pairs so vocab joins
+     cannot duplicate a drug record.
+  2. Filter `drug_exposure` to mapped drugs and retain all start and end dates
+     for washout, even outside the candidate date range. Use inclusive
+     `drug_exposure_end_date`; at this pin the writer sets it to
+     `start + days_supply - 1`. Fail on missing/reversed intervals for mapped
+     drugs. Do not truncate nominal dispensing intervals to observation end.
+  3. Merge overlapping or immediately adjacent inclusive observation periods
+     per person into continuous spells. Use the maximum of **all preceding**
+     end dates to detect gaps, then cumulative grouping and min/max bounds.
+     Reject malformed dates. The selected GP spec normally has a single spell,
+     but this construction keeps a one-day uncovered gap meaningful.
+  4. Group mapped drug starts by person and day before applying eligibility:
+     duplicate records or different ingredients in the same arm are one start;
+     two different arms on the same day make that date ineligible. Keep every
+     original mapped interval in the washout table, including prescriptions on
+     ineligible candidate dates.
+  5. A candidate date `d` is eligible exactly when:
+     - `calendar_start <= d <= calendar_end - 365`;
+     - `date_diff('day', CAST(person.birth_datetime AS DATE), d) / 365.25 >= 18`.
+       The pinned CDM supplies `birth_datetime`; fail on a missing date for a
+       person with a study-drug start rather than guessing;
+     - an OA code (`condition_concept_id = 80180`) has
+       `condition_start_date < d`;
+     - one continuous observation spell covers all of `[d - 365, d]`;
+     - no earlier study-drug row of **either arm** overlaps the inclusive
+       interval `[d - 365, d - 1]`, i.e. `start_date <= d - 1` and
+       `end_date >= d - 365`; and
+     - the candidate day has exactly one arm.
+     Rank **eligible** dates per person and take the earliest. Retain the
+     containing spell's end date. Do not require follow-up observation,
+     exclude prior GI bleeding, or alter assignment based on later fills.
+  6. For each member, calculate `horizon_date = d + 365` and take its earliest
+     recorded death date, if any. Fail if that recorded date precedes index.
+     Set `available_follow_up_end_date` to the earliest of the horizon, the
+     containing continuous spell's end and recorded death (omit missing death
+     from the minimum). Use the first `condition_concept_id = 192671` with
+     `condition_start_date > d` and
+     `condition_start_date <= available_follow_up_end_date`. This suppresses
+     duplicate codes and includes a bleed recorded on the date of death or
+     the last observed date. Death on index precludes any eligible bleed.
+     Classify one status per person in this order:
+     `recorded_gi_bleed`; `recorded_death_without_bleed` (known death at
+     or before horizon and spell end); `observation_ended_without_recorded_event`
+     (spell ends before horizon); `completed_without_recorded_event`.
+     A last observed date with no recorded death does not establish whether the
+     person died or was lost to follow-up.
+  7. Compute baseline history flags via existence of recorded condition rows
+     in the agreed lookback: ulcer 4027663, GI bleed 192671, hypertension
+     320128 and CAD 317576. Compute these after eligibility; previous GI
+     bleeding can coexist with a post-index event. Keep demographic values
+     and outcomes separate from the inclusion predicate.
+  8. Persist `results.nsaid_follow_up`, with one row per selected person.
+     Insert two named definitions (`Celecoxib initiators`, `Non-selective NSAID
+     initiators`), using `definition_type_concept_id = 0` and
+     `subject_concept_id = 0` for unspecified concepts and `NULL` for syntax
+     and initiation date. Describe the recorded protocol and point to the
+     script in `cohort_definition_description`. Insert matching rows into
+     `results.cohort`: use `person_id` as `subject_id`, `index_date` as
+     `cohort_start_date`, and `available_follow_up_end_date` as
+     `cohort_end_date`. This end represents availability of observation,
+     regardless of whether a bleed already occurred. Keep both definitions even
+     if one or both arms are empty.
+  9. Assert that there is at most one row across both cohorts per person,
+     that the two tables agree on identifier, arm and dates, that end dates
+     are in `[index, index + 365]`, and that recorded event dates and status
+     agree with the date rules.
+
+**`results.nsaid_follow_up` schema:** `person_id BIGINT`,
+`cohort_definition_id BIGINT`, `arm VARCHAR`, `index_date DATE`,
+`age_years DOUBLE`, `gender_concept_id INTEGER`,
+`observation_end_date DATE`, `recorded_death_date DATE` (nullable),
+`available_follow_up_end_date DATE`, `recorded_gi_bleed_date DATE` (nullable),
+`follow_up_status VARCHAR`, and `prior_peptic_ulcer`, `prior_gi_bleed`,
+`prior_hypertension`, `prior_cad` (all `BOOLEAN`). All other fields must be
+non-null except `gender_concept_id`, if missing. The horizon is derivable
+from index; no latent fields are used.
+
+#### `summarise_recorded_cohorts(con, source_persons, spec_sha256)`
+
+- **Args:** `con` (open DuckDB `DBIConnection`), `source_persons` (nonnegative
+  integer-valued `numeric(1)`), and `spec_sha256` (`character(1)`).
+- **Returns:** `data.frame` of exactly three rows in order `celecoxib`,
+  `non_selective_nsaid`, `overall`, including groups with zero members.
+- **Errors:** Input table absent, non-disjoint counts, or outcome status counts
+  do not sum to the denominator. Blank cells are reserved for undefined stats,
+  never for zero counts.
+- **Pseudocode:** Aggregate within arm and over all eligible people with DuckDB
+  SQL; join the results to the fixed list of groups. Check pooled counts against
+  the cohort table; ensure arm totals sum to the pooled value. Divide
+  percentages by the denominators specified below, returning SQL `NULL` for
+  an empty denominator. Compute continuous statistics from person-level rows,
+  not by averaging arm-level statistics. Return counts as R integers (bounded
+  by the frozen pilot size) and continuous statistics as doubles. Repeat source
+  size and spec hash on each row and return columns in the documented order.
+
+**CSV schema (column order):**
+
+| Columns | Type and definition |
+|---|---|
+| `arm`, `spec_sha256` | Character group label and simulator fingerprint |
+| `source_persons`, `n_eligible` | Integer counts of generated persons and eligible index persons |
+| `mean_age_years`, `sd_age_years` | Numeric; sample SD is blank when `n_eligible < 2` |
+| `n_female`, `n_known_sex`, `pct_female` | Female = 8532; known = 8532 or 8507; percentage denominator `n_known_sex` |
+| `n_prior_peptic_ulcer`, `n_prior_gi_bleed`, `n_prior_hypertension`, `n_prior_cad` | Counts of people with the recorded baseline histories |
+| `n_recorded_gi_bleed`, `pct_recorded_gi_bleed` | Event count and percentage of `n_eligible` |
+| `n_recorded_death_without_bleed`, `n_observation_ended_without_recorded_event`, `n_completed_without_recorded_event` | Counts of the remaining mutually exclusive follow-up statuses |
+| `median_available_follow_up_days` | Median of `available_follow_up_end_date - index_date`, even when a bleed happened earlier |
+
+Use unrounded numeric statistics in the CSV; an empty group has zero counts and
+blank numeric summaries with undefined denominators. A zero event count in a
+nonempty group gives `pct_recorded_gi_bleed = 0`.
+
+### `tests/check-simulated-cohorts.R` — New
+
+**Responsibility:** Source the script and exercise the cohort and summary
+functions against hand-built in-memory DuckDB fixtures. Reuse the repository's
+standalone `Rscript tests/check-*.R` convention and simple assertions. Existing
+graph tests do not cover the date, washout or follow-up logic.
+
+- Use minimal input schemas with correct DuckDB data types and an explicit
+  expected result by person. Cover direct ingredients and mapped products,
+  duplicate same-arm records, dual-arm same-day starts, and the first
+  **eligible** candidate following an ineligible one.
+- Assert washout inclusion when an earlier opposite-arm exposure ends on
+  `index - 365`, and exclusion from washout when it ends on `index - 366`.
+  Include a prior exposure from an ineligible candidate. Exercise exact
+  lookback and administrative index cutoffs, a candidate below the age cutoff,
+  an OA record on the index day, adjacent spells that join, and spells
+  with one day uncovered.
+- Verify day 0 and day 366 bleeds are excluded, day 1 and day 365 are included,
+  multiple codes yield the first date, a same-day bleed and death is classified
+  as a bleed, index-day death admits no outcome, and a code after observation
+  loss is excluded. Confirm prior bleeding does not disqualify an initiator.
+- Verify the exact arm/status summaries, including an empty arm and a
+  nonempty zero-event group. Test that a failed build leaves results empty and
+  sourcing does not run generation. Run the exact frozen pilot separately as
+  a smoke check for the package, on-disk database and CSV.
+
+### `README.md`, `renv.lock`, `.gitignore` — Modify
+
+- **README:** Document the default and custom-output CLI, tables, CSV
+  denominators and observed-event limitations, and the need for a fresh output
+  directory. Explain that a stale lock may be removed by the operator only
+  after confirming its run is no longer active.
+- **Installation:** Lock the CRAN dependencies through `renv`. For the pinned
+  `omopsimR`, document installing into the active project library from the
+  **full upstream checkout** at the commit above, using
+  `NOT_CRAN=true R CMD INSTALL --library=<project-renv-library> r/omopsimR`
+  from that checkout after confirming `git rev-parse HEAD`. Resolve the
+  project library from `renv::paths$library()` in the target project. The
+  R package's Cargo manifest references the checkout's repository-level
+  `rust/` crate, so an isolated package subdirectory is insufficient and a
+  current release is not a substitute for this pin. Document this exact-source
+  install as the supplement to `renv::restore()`; do not record a local
+  checkout path as a portable lockfile source.
+- **Lockfile:** Add `DBI`, `duckdb`, `readr` and required transitive dependencies
+  using `renv`, without updating unrelated pins.
+- **Ignore:** Add `/simulation-output/` to the root `.gitignore`.
+
+## Data flow
+
+```text
+graph/omopsim-spec.json  →  omopsimR  →  CDM Parquet + oracle Parquet
+                                             ↓ CDM only
+                                         main.* DuckDB
+                                             ↓ protocol SQL
+                                         results.cohort_definition
+                                         results.cohort
+                                         results.nsaid_follow_up
+                                             ↓ aggregate SQL
+                                         cohort_summary.csv
+```
+
+## Execution checklist
+
+1. [ ] Restore the project environment, add and lock the CRAN dependencies,
+   install pinned `omopsimR` from a verified full checkout, and verify
+   `omopsimInfo()` reports the `extendr` backend.
+2. [ ] Add the script runner, CLI guard, staging/publication handling, and
+   exact-spec generation and fingerprint checks. Check that the frozen JSON's
+   SHA-256 agrees with the native output
+   (`7caf5b2d7a17fdaa9e832d8ca2f8615b62582f27003c558e67ff20da371a7300` at
+   plan time); diagnose any mismatch before generating cohorts.
+3. [ ] Implement and fixture-check vocabulary mapping, continuous observation
+   spans, drug washout, and first eligible entry.
+4. [ ] Implement and fixture-check endpoint dating, status assignment,
+   baseline histories, and transactional insertion into the results tables.
+5. [ ] Implement and fixture-check the three-row summary and CSV export,
+   including empty denominators and pooled totals.
+6. [ ] Run `Rscript tests/check-simulated-cohorts.R` and
+   `Rscript tests/check-causal-graphs.R`.
+7. [ ] Run the pilot through the CLI into a fresh output location. Reopen the
+   published database, confirm it is independent of the Parquet paths, verify
+   10,000 `person` rows, check the two definitions and compare CSV counts to
+   DuckDB. Confirm oracle Parquet is present, and that no oracle tables are in
+   the published DB. Confirm reusing the same output path gives an error and
+   leaves the existing files intact.
+8. [ ] Rerun into another fresh directory with the same spec and compare the
+   ordered cohort rows and CSV, rather than physical DuckDB file bytes.
+9. [ ] Document the command, pinned installation, artifact layout and CSV
+   interpretation. Add the generated-output ignore rule.
