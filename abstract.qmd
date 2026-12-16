@@ -21,58 +21,58 @@ execute:
 
 ## Background
 
-Adjustment variables selected from a causal directed acyclic graph (DAG) must
-be operationalized as phenotypes, but the graph and phenotype definitions can
-be documented separately. [CausalGraph] links these components within an R
-package for observational study design.
+A causal directed acyclic graph (DAG) guides the selection of adjustment
+variables, but those variables must also be defined as phenotypes. When the
+graph and phenotype definitions are documented separately, the connection
+between causal assumptions and their operationalization can be difficult to
+trace.
+[CausalGraph] brings them together in an R package for observational study
+design.
 
 ## Methods
 
-[CausalGraph] supports DAG construction, adjustment-set queries and phenotype
-binding. Nodes can be linked to OMOP concepts and to alternative phenotype
-definitions, including [Capr] cohorts and ATLAS JSON. Graph bundles can be
-exported and imported, and bound cohorts generated when the required
-definitions and infrastructure are available.
+[CausalGraph] supports DAG construction, adjustment-set queries and the binding
+of OMOP concepts and phenotype definitions to graph nodes. It accepts
+alternative definitions, including [Capr] cohorts and ATLAS JSON. Graph bundles
+can be exported and imported, and bound cohorts can be generated when the
+required definitions and infrastructure are available.
 
-We illustrate these features using a simulated drug safety question: among
-adults initiating a non-steroidal anti-inflammatory drug (NSAID) for
-osteoarthritis, how does celecoxib compare with a pooled non-selective group
-of diclofenac, naproxen and ibuprofen? The outcome is a true gastrointestinal
-(GI) bleed on days 1–365 after initiation, with death before a qualifying
-bleed treated as a competing event. We constructed a simplified clinical DAG
-and queried its adjustment sets. Using [omopsim], a synthetic OMOP data
-generator, through its R interface [omopsimR], we generated a general-practice
-database containing 10,000 people. The simulator separates clinical states
-from their recording in healthcare data; its vocabulary and records informed
-the candidate phenotypes. We also examined a more detailed graph informed by
-omopsim's data-generating process, comparing assumptions about the availability
-of simulator states and OMOP records.
+We illustrate the package with a simulated drug safety question: among adults
+initiating a non-steroidal anti-inflammatory drug (NSAID) for osteoarthritis,
+how does celecoxib compare with a pooled non-selective group of diclofenac,
+naproxen and ibuprofen? The outcome is a true gastrointestinal (GI) bleed on
+days 1–365 after initiation, with death before a qualifying bleed treated as a
+competing event. We constructed a simplified clinical DAG and queried its
+adjustment sets. We used [omopsim], through its R interface [omopsimR], to
+generate a 10,000-person general-practice OMOP database. The simulator models
+clinical trajectories and their recording; its vocabulary and records informed
+the candidate phenotypes. We also examined a more detailed DAG informed by the
+simulator's data-generating process, comparing access to simulator constructs
+with availability limited to OMOP records.
 
 ## Results
 
-Under the simplified DAG's assumptions, age at initiation and recorded prior
-peptic-ulcer disease form a sufficient baseline backdoor adjustment set. The
-optimal set also includes active proton-pump inhibitor exposure during
-follow-up and is therefore not a baseline-only recommendation. For the more
-detailed simulator-informed graph, a baseline backdoor adjustment set was
-available when simulator states were assumed accessible, but not under the
-specified OMOP-only availability rules. This result is specific to the graph
-and does not establish identification in a recorded eligible cohort.
+In the simplified DAG, age at initiation and recorded prior peptic-ulcer disease
+form a sufficient baseline backdoor adjustment set. The optimal set also
+includes active proton-pump inhibitor exposure during follow-up, so it is not
+a baseline-only recommendation. In the simulator-informed DAG, a baseline
+backdoor set was available under the specified oracle-informed availability
+assumptions, but not under the OMOP-only rules. This graph-specific finding
+does not establish identification in a recorded eligible cohort.
 
-We specified candidate dated phenotypes in [Capr] for treatment starts,
-proton-pump inhibitor exposure, peptic-ulcer diagnoses and GI-bleed diagnoses,
-and illustrated how to bind them to graph nodes. The concept sets are specific
-to the simulated vocabulary and have not been clinically validated. The
-examples do not generate cohorts; their event dates still require
-study-specific selection and comparison.
+We defined candidate dated phenotypes in [Capr] for NSAID starts,
+proton-pump inhibitor starts, peptic-ulcer diagnoses and GI-bleed diagnoses,
+and illustrated their binding to graph nodes. The concept sets are specific to
+the simulated vocabulary and have not been clinically validated. The examples
+do not generate cohorts; their event dates require study-specific selection and
+comparison.
 
 ## Conclusions
 
 [CausalGraph] connects causal assumptions, adjustment-set selection and
-phenotype definitions in an OMOP workflow. The DAG, measurements and adjustment
-sets still require scientific review. Future work will assess the candidate
-phenotypes and explore an analysis with [CohortMethod]; no treatment effect has
-yet been estimated.
+phenotype definitions in an OMOP workflow. These components still require
+scientific review. Future work will assess the candidate phenotypes and explore
+an analysis with [CohortMethod]. No treatment effect has yet been estimated.
 
 ## Illustrative code and DAG
 
