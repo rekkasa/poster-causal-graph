@@ -49,25 +49,15 @@ causal_graph <- CausalGraph::emptyCausalGraph(
   description = "Clinical initiation and true bleeding with competing death."
 ) |>
   CausalGraph::addNode(
-    name = "Age at initiation"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded prior peptic ulcer disease"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded prior GI bleeding"
-  ) |>
-  CausalGraph::addNode(
-    name = "NSAID initiation choice"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded active NSAID exposure"
-  ) |>
-  CausalGraph::addNode(
-    name = "Recorded active PPI exposure"
-  ) |>
-  CausalGraph::addNode(
-    name = "GI bleed within 365 days"
+    name = c(
+      "Age at initiation",
+      "Recorded prior peptic ulcer disease",
+      "Recorded prior GI bleeding",
+      "NSAID initiation choice",
+      "Recorded active NSAID exposure",
+      "Recorded active PPI exposure",
+      "GI bleed within 365 days"
+    )
   ) |>
   CausalGraph::addCausal(
     cause = "Age at initiation",
