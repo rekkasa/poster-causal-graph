@@ -4,10 +4,735 @@
 # the recorded NSAID cohorts and follow-up, and write the summary CSV.
 #
 # Run from the project root:
-#   Rscript scripts/generate_simulated_cohorts.R [out_dir]
+#   Rscript scripts/generate_simulated_cohorts.R [out_dir] [config_path]
 
 stop_with <- function(message) {
   stop(message, call. = FALSE)
+}
+
+coerce_population_size <- function(value, label) {
+  if (!is.numeric(value) ||
+      length(value) != 1L ||
+      is.na(value) ||
+      !is.finite(value) ||
+      !is.null(attr(value, "yaml_sequence"))) {
+    stop_with(
+      glue::glue(
+        "{label} must be a finite positive whole number."
+      )
+    )
+  }
+  if (value <= 0 ||
+      value != floor(value) ||
+      value > .Machine$integer.max) {
+    stop_with(
+      glue::glue(
+        "{label} must be a positive whole number no larger than ",
+        "{.Machine$integer.max}."
+      )
+    )
+  }
+  as.integer(value)
+}
+
+read_simulation_config <- function(
+    config_path = "config/simulation.yaml") {
+  if (!is.character(config_path) ||
+      length(config_path) != 1L ||
+      is.na(config_path) ||
+      !nzchar(trimws(config_path))) {
+    stop_with("config_path must be a nonempty character scalar path.")
+  }
+  if (!file.exists(config_path) || dir.exists(config_path)) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration file does not exist: {config_path}."
+      )
+    )
+  }
+
+  parsed <- tryCatch(
+    suppressWarnings(
+      yaml::read_yaml(
+        file = config_path,
+        handlers = list(
+          seq = function(values) {
+            structure(values, yaml_sequence = TRUE)
+          }
+        )
+      )
+    ),
+    error = function(error) {
+      stop_with(
+        glue::glue(
+          "Could not parse simulation configuration {config_path}: ",
+          "{conditionMessage(error)}"
+        )
+      )
+    }
+  )
+  if (is.null(parsed)) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration {config_path} is empty; ",
+        "expected a mapping with population_size."
+      )
+    )
+  }
+  if (!is.list(parsed) || is.null(names(parsed))) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration {config_path} must be a mapping ",
+        "with exactly one key: population_size."
+      )
+    )
+  }
+  config_keys <- names(parsed)
+  if (anyDuplicated(config_keys) > 0L) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration {config_path} contains duplicate keys."
+      )
+    )
+  }
+  unknown_keys <- setdiff(config_keys, "population_size")
+  if (length(unknown_keys) > 0L) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration {config_path} contains unknown key(s): ",
+        "{glue::glue_collapse(unknown_keys, sep = ', ')}. ",
+        "Allowed key: population_size."
+      )
+    )
+  }
+  if (!"population_size" %in% config_keys) {
+    stop_with(
+      glue::glue(
+        "Simulation configuration {config_path} is missing ",
+        "required key: population_size."
+      )
+    )
+  }
+
+  list(
+    population_size = coerce_population_size(
+      value = parsed[["population_size"]],
+      label = glue::glue(
+        "Field population_size in {config_path}"
+      )
+    )
+  )
+}
+
+.json_whitespace_bytes <- as.raw(c(0x20L, 0x09L, 0x0aL, 0x0dL))
+.json_quote_byte <- as.raw(0x22L)
+.json_backslash_byte <- as.raw(0x5cL)
+.json_open_object_byte <- as.raw(0x7bL)
+.json_close_object_byte <- as.raw(0x7dL)
+.json_open_array_byte <- as.raw(0x5bL)
+.json_close_array_byte <- as.raw(0x5dL)
+.json_comma_byte <- as.raw(0x2cL)
+.json_colon_byte <- as.raw(0x3aL)
+
+.skip_json_whitespace <- function(bytes, position) {
+  n_bytes <- length(bytes)
+  while (position <= n_bytes &&
+         bytes[[position]] %in% .json_whitespace_bytes) {
+    position <- position + 1L
+  }
+  position
+}
+
+.scan_json_string <- function(bytes, position, label) {
+  n_bytes <- length(bytes)
+  if (position > n_bytes ||
+      bytes[[position]] != .json_quote_byte) {
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "expected a string at byte {position}."
+      )
+    )
+  }
+  position <- position + 1L
+  while (position <= n_bytes) {
+    byte <- bytes[[position]]
+    if (byte == .json_backslash_byte) {
+      if (position + 1L > n_bytes) {
+        stop_with(
+          glue::glue(
+            "Could not safely edit JSON specification {label}: ",
+            "unterminated string escape."
+          )
+        )
+      }
+      position <- position + 2L
+      next
+    }
+    if (byte == .json_quote_byte) {
+      return(position + 1L)
+    }
+    position <- position + 1L
+  }
+  stop_with(
+    glue::glue(
+      "Could not safely edit JSON specification {label}: ",
+      "unterminated string."
+    )
+  )
+}
+
+.scan_json_value <- function(bytes, position, label) {
+  n_bytes <- length(bytes)
+  position <- .skip_json_whitespace(
+    bytes = bytes,
+    position = position
+  )
+  if (position > n_bytes) {
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "unexpected end of input."
+      )
+    )
+  }
+  byte <- bytes[[position]]
+
+  if (byte == .json_quote_byte) {
+    return(.scan_json_string(
+      bytes = bytes,
+      position = position,
+      label = label
+    ))
+  }
+
+  if (byte == .json_open_object_byte) {
+    position <- position + 1L
+    position <- .skip_json_whitespace(
+      bytes = bytes,
+      position = position
+    )
+    if (position <= n_bytes &&
+        bytes[[position]] == .json_close_object_byte) {
+      return(position + 1L)
+    }
+    repeat {
+      position <- .skip_json_whitespace(
+        bytes = bytes,
+        position = position
+      )
+      position <- .scan_json_string(
+        bytes = bytes,
+        position = position,
+        label = label
+      )
+      position <- .skip_json_whitespace(
+        bytes = bytes,
+        position = position
+      )
+      if (position > n_bytes ||
+          bytes[[position]] != .json_colon_byte) {
+        stop_with(
+          glue::glue(
+            "Could not safely edit JSON specification {label}: ",
+            "expected ':' at byte {position}."
+          )
+        )
+      }
+      position <- .scan_json_value(
+        bytes = bytes,
+        position = position + 1L,
+        label = label
+      )
+      position <- .skip_json_whitespace(
+        bytes = bytes,
+        position = position
+      )
+      if (position > n_bytes) {
+        stop_with(
+          glue::glue(
+            "Could not safely edit JSON specification {label}: ",
+            "unterminated object."
+          )
+        )
+      }
+      byte <- bytes[[position]]
+      if (byte == .json_comma_byte) {
+        position <- position + 1L
+        next
+      }
+      if (byte == .json_close_object_byte) {
+        return(position + 1L)
+      }
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "expected ',' or '}}' at byte {position}."
+        )
+      )
+    }
+  }
+
+  if (byte == .json_open_array_byte) {
+    position <- position + 1L
+    position <- .skip_json_whitespace(
+      bytes = bytes,
+      position = position
+    )
+    if (position <= n_bytes &&
+        bytes[[position]] == .json_close_array_byte) {
+      return(position + 1L)
+    }
+    repeat {
+      position <- .scan_json_value(
+        bytes = bytes,
+        position = position,
+        label = label
+      )
+      position <- .skip_json_whitespace(
+        bytes = bytes,
+        position = position
+      )
+      if (position > n_bytes) {
+        stop_with(
+          glue::glue(
+            "Could not safely edit JSON specification {label}: ",
+            "unterminated array."
+          )
+        )
+      }
+      byte <- bytes[[position]]
+      if (byte == .json_comma_byte) {
+        position <- position + 1L
+        next
+      }
+      if (byte == .json_close_array_byte) {
+        return(position + 1L)
+      }
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "expected ',' or ']' at byte {position}."
+        )
+      )
+    }
+  }
+
+  token_start <- position
+  while (position <= n_bytes) {
+    byte <- bytes[[position]]
+    if (byte %in% .json_whitespace_bytes ||
+        byte == .json_comma_byte ||
+        byte == .json_close_object_byte ||
+        byte == .json_close_array_byte) {
+      break
+    }
+    position <- position + 1L
+  }
+  if (position == token_start) {
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "empty value at byte {token_start}."
+      )
+    )
+  }
+  position
+}
+
+.find_json_member_span <- function(bytes, position, keys, label) {
+  n_bytes <- length(bytes)
+  path_label <- paste(keys, collapse = ".")
+  position <- .skip_json_whitespace(
+    bytes = bytes,
+    position = position
+  )
+  if (position > n_bytes ||
+      bytes[[position]] != .json_open_object_byte) {
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "expected an object while locating {path_label}."
+      )
+    )
+  }
+  position <- position + 1L
+  found <- NULL
+  seen_keys <- character(0)
+
+  repeat {
+    position <- .skip_json_whitespace(
+      bytes = bytes,
+      position = position
+    )
+    if (position > n_bytes) {
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "unterminated object while locating {path_label}."
+        )
+      )
+    }
+    if (bytes[[position]] == .json_close_object_byte) {
+      return(list(span = found, end = position + 1L))
+    }
+    key_start <- position
+    key_end <- .scan_json_string(
+      bytes = bytes,
+      position = position,
+      label = label
+    )
+    key_text <- rawToChar(bytes[key_start:(key_end - 1L)])
+    key <- tryCatch(
+      jsonlite::fromJSON(txt = key_text, simplifyVector = TRUE),
+      error = function(error) {
+        stop_with(
+          glue::glue(
+            "Could not safely edit JSON specification {label}: ",
+            "invalid object key near byte {key_start}."
+          )
+        )
+      }
+    )
+    if (!is.character(key) || length(key) != 1L) {
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "object key near byte {key_start} is not a string."
+        )
+      )
+    }
+    if (key %in% seen_keys) {
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "duplicate object key '{key}'."
+        )
+      )
+    }
+    seen_keys <- c(seen_keys, key)
+
+    position <- .skip_json_whitespace(
+      bytes = bytes,
+      position = key_end
+    )
+    if (position > n_bytes ||
+        bytes[[position]] != .json_colon_byte) {
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "expected ':' after key '{key}'."
+        )
+      )
+    }
+    value_start <- .skip_json_whitespace(
+      bytes = bytes,
+      position = position + 1L
+    )
+
+    if (identical(key, keys[[1L]])) {
+      if (length(keys) == 1L) {
+        value_end <- .scan_json_value(
+          bytes = bytes,
+          position = value_start,
+          label = label
+        )
+        found <- c(value_start, value_end - 1L)
+        position <- value_end
+      } else {
+        nested <- .find_json_member_span(
+          bytes = bytes,
+          position = value_start,
+          keys = keys[-1L],
+          label = label
+        )
+        found <- nested$span
+        position <- nested$end
+      }
+    } else {
+      position <- .scan_json_value(
+        bytes = bytes,
+        position = value_start,
+        label = label
+      )
+    }
+
+    position <- .skip_json_whitespace(
+      bytes = bytes,
+      position = position
+    )
+    if (position > n_bytes) {
+      stop_with(
+        glue::glue(
+          "Could not safely edit JSON specification {label}: ",
+          "unterminated object."
+        )
+      )
+    }
+    byte <- bytes[[position]]
+    if (byte == .json_comma_byte) {
+      position <- position + 1L
+      next
+    }
+    if (byte == .json_close_object_byte) {
+      return(list(span = found, end = position + 1L))
+    }
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "expected ',' or '}}' at byte {position}."
+      )
+    )
+  }
+}
+
+.find_json_value_span <- function(bytes, keys, label) {
+  result <- .find_json_member_span(
+    bytes = bytes,
+    position = 1L,
+    keys = keys,
+    label = label
+  )
+  if (is.null(result$span)) {
+    stop_with(
+      glue::glue(
+        "Could not safely edit JSON specification {label}: ",
+        "missing {paste(keys, collapse = '.')}."
+      )
+    )
+  }
+  result$span
+}
+
+.build_effective_simulator_spec <- function(
+    base_spec_path,
+    population_size) {
+  if (!is.character(base_spec_path) ||
+      length(base_spec_path) != 1L ||
+      is.na(base_spec_path) ||
+      !nzchar(trimws(base_spec_path))) {
+    stop_with("base_spec_path must be a nonempty character scalar path.")
+  }
+  population_size <- coerce_population_size(
+    value = population_size,
+    label = "population_size"
+  )
+  if (!file.exists(base_spec_path) || dir.exists(base_spec_path)) {
+    stop_with(
+      glue::glue(
+        "Base simulator specification does not exist: {base_spec_path}."
+      )
+    )
+  }
+  file_size <- as.numeric(file.info(base_spec_path)$size)
+  if (is.na(file_size) || file_size < 1) {
+    stop_with(
+      glue::glue(
+        "Base simulator specification is empty or unreadable: ",
+        "{base_spec_path}."
+      )
+    )
+  }
+  bytes <- tryCatch(
+    readBin(
+      con = base_spec_path,
+      what = "raw",
+      n = file_size
+    ),
+    error = function(error) {
+      stop_with(
+        glue::glue(
+          "Could not read base simulator specification {base_spec_path}: ",
+          "{conditionMessage(error)}"
+        )
+      )
+    }
+  )
+  if (length(bytes) != file_size) {
+    stop_with(
+      glue::glue(
+        "Could not read the complete base simulator specification: ",
+        "{base_spec_path}."
+      )
+    )
+  }
+  base_text <- rawToChar(bytes)
+  base_spec <- tryCatch(
+    jsonlite::fromJSON(txt = base_text, simplifyVector = FALSE),
+    error = function(error) {
+      stop_with(
+        glue::glue(
+          "Could not parse base simulator specification ",
+          "{base_spec_path}: {conditionMessage(error)}"
+        )
+      )
+    }
+  )
+  if (!is.list(base_spec) ||
+      is.null(base_spec$population) ||
+      !is.list(base_spec$population)) {
+    stop_with(
+      glue::glue(
+        "Base simulator specification {base_spec_path} must contain ",
+        "a population object with field n."
+      )
+    )
+  }
+  base_size <- coerce_population_size(
+    value = base_spec$population$n,
+    label = glue::glue(
+      "Field population.n in {base_spec_path}"
+    )
+  )
+  span <- .find_json_value_span(
+    bytes = bytes,
+    keys = c("population", "n"),
+    label = base_spec_path
+  )
+
+  if (base_size == population_size) {
+    effective_bytes <- bytes
+  } else {
+    replacement <- charToRaw(as.character(population_size))
+    before <- if (span[[1L]] > 1L) {
+      bytes[seq_len(span[[1L]] - 1L)]
+    } else {
+      raw(0)
+    }
+    after <- if (span[[2L]] < length(bytes)) {
+      bytes[seq.int(span[[2L]] + 1L, length(bytes))]
+    } else {
+      raw(0)
+    }
+    effective_bytes <- c(before, replacement, after)
+  }
+
+  effective_spec <- tryCatch(
+    jsonlite::fromJSON(
+      txt = rawToChar(effective_bytes),
+      simplifyVector = FALSE
+    ),
+    error = function(error) {
+      stop_with(
+        glue::glue(
+          "Could not parse effective simulator specification for ",
+          "{base_spec_path}: {conditionMessage(error)}"
+        )
+      )
+    }
+  )
+  effective_size <- coerce_population_size(
+    value = effective_spec$population$n,
+    label = glue::glue(
+      "Effective population.n derived from {base_spec_path}"
+    )
+  )
+  if (!identical(effective_size, population_size)) {
+    stop_with(
+      glue::glue(
+        "Effective population size {effective_size} does not match ",
+        "requested size {population_size}."
+      )
+    )
+  }
+  base_without_size <- base_spec
+  base_without_size$population$n <- NULL
+  effective_without_size <- effective_spec
+  effective_without_size$population$n <- NULL
+  if (!identical(effective_without_size, base_without_size)) {
+    stop_with(
+      glue::glue(
+        "Effective simulator specification derived from {base_spec_path} ",
+        "differs outside population.n."
+      )
+    )
+  }
+  effective_bytes
+}
+
+write_effective_simulator_spec <- function(
+    base_spec_path,
+    population_size,
+    output_path) {
+  if (!is.character(output_path) ||
+      length(output_path) != 1L ||
+      is.na(output_path) ||
+      !nzchar(trimws(output_path))) {
+    stop_with("output_path must be a nonempty character scalar path.")
+  }
+  if (!dir.exists(dirname(output_path))) {
+    stop_with(
+      glue::glue(
+        "Output directory for effective specification does not exist: ",
+        "{dirname(output_path)}."
+      )
+    )
+  }
+  effective_bytes <- .build_effective_simulator_spec(
+    base_spec_path = base_spec_path,
+    population_size = population_size
+  )
+  written <- tryCatch(
+    {
+      writeBin(
+        object = effective_bytes,
+        con = output_path
+      )
+      TRUE
+    },
+    error = function(error) {
+      stop_with(
+        glue::glue(
+          "Could not write effective simulator specification to ",
+          "{output_path}: {conditionMessage(error)}"
+        )
+      )
+    }
+  )
+  if (!isTRUE(written) || !file.exists(output_path)) {
+    stop_with(
+      glue::glue(
+        "Effective simulator specification was not written: {output_path}."
+      )
+    )
+  }
+  written_size <- as.numeric(file.info(output_path)$size)
+  if (is.na(written_size) ||
+      written_size != length(effective_bytes)) {
+    stop_with(
+      glue::glue(
+        "Effective simulator specification has an unexpected size: ",
+        "{output_path}."
+      )
+    )
+  }
+  paste0(openssl::sha256(effective_bytes))
+}
+
+parse_simulation_args <- function(cli_args) {
+  if (!is.character(cli_args)) {
+    stop_with("cli_args must be a character vector.")
+  }
+  if (length(cli_args) > 2L) {
+    stop_with(
+      paste0(
+        "Usage: Rscript scripts/generate_simulated_cohorts.R ",
+        "[out_dir] [config_path]"
+      )
+    )
+  }
+  list(
+    out_dir = if (length(cli_args) == 0L) {
+      "simulation-output/gp-pilot"
+    } else {
+      cli_args[[1L]]
+    },
+    config_path = if (length(cli_args) < 2L) {
+      "config/simulation.yaml"
+    } else {
+      cli_args[[2L]]
+    }
+  )
 }
 
 path_exists_or_symlink <- function(path) {
@@ -1416,7 +2141,9 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
   result
 }
 
-run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
+run_simulation <- function(
+    out_dir = "simulation-output/gp-pilot",
+    config_path = "config/simulation.yaml") {
   if (!is.character(out_dir) ||
       length(out_dir) != 1L ||
       is.na(out_dir) ||
@@ -1443,7 +2170,15 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
     )
   }
 
-  required_packages <- c("DBI", "duckdb", "readr", "glue")
+  required_packages <- c(
+    "DBI",
+    "duckdb",
+    "glue",
+    "jsonlite",
+    "openssl",
+    "readr",
+    "yaml"
+  )
   missing_packages <- character(0)
   for (package_name in required_packages) {
     if (!requireNamespace(package = package_name, quietly = TRUE)) {
@@ -1459,6 +2194,9 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
       call. = FALSE
     )
   }
+  config <- read_simulation_config(config_path = config_path)
+  configured_persons <- config$population_size
+
   if (!requireNamespace(package = "omopsimR", quietly = TRUE)) {
     stop_with(
       "The omopsimR package is not installed. Install the pinned omopsimR ",
@@ -1492,8 +2230,15 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
   }
   expected_cdm_version <- as.character(spec$simulator_spec$cdm_version)
   expected_dgp_version <- as.integer(spec$simulator_spec$dgp_version)
-  expected_persons <- as.numeric(population_spec$n)
-  spec_sha256 <- as.character(spec$spec_sha256)
+  expected_persons <- as.numeric(configured_persons)
+  base_spec_sha256 <- as.character(spec$spec_sha256)
+  # Validate the base JSON format before creating output lock or staging.
+  invisible(
+    .build_effective_simulator_spec(
+      base_spec_path = "graph/omopsim-spec.json",
+      population_size = configured_persons
+    )
+  )
 
   expanded_out_dir <- path.expand(out_dir)
   is_absolute <- grepl("^(/|[A-Za-z]:[/\\\\])", expanded_out_dir)
@@ -1628,10 +2373,20 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
   }
   staging_owned <- TRUE
 
+  effective_spec_path <- file.path(
+    staging_path,
+    "effective-omopsim-spec.json"
+  )
+  spec_sha256 <- write_effective_simulator_spec(
+    base_spec_path = "graph/omopsim-spec.json",
+    population_size = configured_persons,
+    output_path = effective_spec_path
+  )
+
   dataset <- tryCatch(
     omopsimR::omopsimGenerate(
       outDir = staging_path,
-      configPath = "graph/omopsim-spec.json",
+      configPath = effective_spec_path,
       oracle = TRUE,
       format = "parquet"
     ),
@@ -1649,8 +2404,9 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
   if (!identical(generated_hash, spec_sha256)) {
     stop_with(
       glue::glue(
-        "Generated spec_sha256 {generated_hash} does not match graph reader ",
-        "hash {spec_sha256} for graph/omopsim-spec.json."
+        "Generated spec_sha256 {generated_hash} does not match effective ",
+        "simulator specification hash {spec_sha256} for ",
+        "{effective_spec_path}."
       )
     )
   }
@@ -1677,7 +2433,7 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
     stop_with(
       glue::glue(
         "Generated population size {generated_persons} does not match ",
-        "spec population size {expected_persons}."
+        "configured population size {expected_persons}."
       )
     )
   }
@@ -1906,6 +2662,10 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
     path = file.path(final_path, "cohort_summary.csv"),
     mustWork = TRUE
   )
+  final_effective_spec_path <- normalizePath(
+    path = file.path(final_path, "effective-omopsim-spec.json"),
+    mustWork = TRUE
+  )
 
   celecoxib_row <- cohort_summary[
     cohort_summary$arm == "celecoxib",
@@ -1957,23 +2717,20 @@ run_simulation <- function(out_dir = "simulation-output/gp-pilot") {
     list(
       db_path = final_db_path,
       summary_path = final_summary_path,
-      spec_sha256 = spec_sha256
+      effective_spec_path = final_effective_spec_path,
+      effective_spec_sha256 = spec_sha256,
+      spec_sha256 = spec_sha256,
+      base_spec_sha256 = base_spec_sha256
     )
   )
 }
 
 if (sys.nframe() == 0L) {
-  cli_args <- commandArgs(trailingOnly = TRUE)
-  if (length(cli_args) > 1L) {
-    stop(
-      "Usage: Rscript scripts/generate_simulated_cohorts.R [out_dir]",
-      call. = FALSE
-    )
-  }
-  cli_out_dir <- if (length(cli_args) == 0L) {
-    "simulation-output/gp-pilot"
-  } else {
-    cli_args[[1L]]
-  }
-  run_simulation(out_dir = cli_out_dir)
+  cli_args <- parse_simulation_args(
+    cli_args = commandArgs(trailingOnly = TRUE)
+  )
+  run_simulation(
+    out_dir = cli_args$out_dir,
+    config_path = cli_args$config_path
+  )
 }

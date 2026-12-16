@@ -1205,4 +1205,460 @@ expect_error(
   "Summarising absent follow-up table must fail."
 )
 
+# ---------------------------------------------------------------------------
+# YAML simulation configuration
+# ---------------------------------------------------------------------------
+default_config <- read_simulation_config()
+assert_true(
+  identical(
+    default_config,
+    list(population_size = 10000L)
+  ),
+  "Default simulation configuration must set 10,000 people."
+)
+
+config_path <- tempfile(fileext = ".yaml")
+on.exit(
+  unlink(config_path, force = TRUE),
+  add = TRUE
+)
+write_config <- function(lines) {
+  writeLines(
+    text = lines,
+    con = config_path,
+    useBytes = TRUE
+  )
+  invisible(config_path)
+}
+
+write_config("population_size: 37")
+assert_true(
+  identical(
+    read_simulation_config(config_path = config_path),
+    list(population_size = 37L)
+  ),
+  "Valid population_size must be read as an integer."
+)
+
+write_config("# comment only")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "empty",
+  "An empty YAML configuration must fail."
+)
+
+write_config("10000")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "mapping",
+  "A scalar YAML document must fail."
+)
+
+write_config("- 10000")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "mapping",
+  "A sequence YAML document must fail."
+)
+
+write_config(c("population_size: 10", "population_size: 20"))
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "Duplicate map key",
+  "Duplicate YAML configuration keys must fail."
+)
+
+write_config(c("population_size: 10", "population_szie: 20"))
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "unknown key",
+  "Unknown YAML configuration keys must fail."
+)
+
+write_config("{}")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "missing required key",
+  "An empty mapping must fail for missing population_size."
+)
+
+write_config("population_size: [100]")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "population_size",
+  "A YAML sequence population_size must fail."
+)
+
+write_config("population_size: {value: 100}")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "population_size",
+  "A YAML mapping population_size must fail."
+)
+
+invalid_values <- c(
+  "population_size: 0",
+  "population_size: -1",
+  "population_size: 1.5",
+  "population_size: \"10000\"",
+  "population_size: true",
+  "population_size: null",
+  paste0("population_size: ", .Machine$integer.max + 1)
+)
+for (line in invalid_values) {
+  write_config(line)
+  expect_error(
+    read_simulation_config(config_path = config_path),
+    "population_size",
+    paste0("Invalid configuration value must fail: ", line)
+  )
+}
+
+write_config("population_size: 10\nunknown: 1")
+expect_error(
+  read_simulation_config(config_path = config_path),
+  "unknown key",
+  "A configuration with an extra key must fail."
+)
+
+missing_config <- tempfile(fileext = ".yaml")
+expect_error(
+  read_simulation_config(config_path = missing_config),
+  "does not exist",
+  "A missing configuration file must fail."
+)
+
+# ---------------------------------------------------------------------------
+# Effective simulator specification and hashing
+# ---------------------------------------------------------------------------
+sim_config_dir <- tempfile(pattern = "sim-config-")
+dir.create(path = sim_config_dir)
+on.exit(
+  unlink(sim_config_dir, recursive = TRUE, force = TRUE),
+  add = TRUE
+)
+
+base_spec_path <- "graph/omopsim-spec.json"
+base_bytes <- readBin(
+  con = base_spec_path,
+  what = "raw",
+  n = file.info(base_spec_path)$size
+)
+file_sha256 <- function(path) {
+  bytes <- readBin(
+    con = path,
+    what = "raw",
+    n = file.info(path)$size
+  )
+  paste0(openssl::sha256(bytes))
+}
+
+default_effective_path <- file.path(
+  sim_config_dir,
+  "default-effective.json"
+)
+default_effective_hash <- write_effective_simulator_spec(
+  base_spec_path = base_spec_path,
+  population_size = 10000L,
+  output_path = default_effective_path
+)
+default_effective_bytes <- readBin(
+  con = default_effective_path,
+  what = "raw",
+  n = file.info(default_effective_path)$size
+)
+assert_true(
+  identical(default_effective_bytes, base_bytes),
+  "The default effective specification must be byte-identical to the base."
+)
+assert_true(
+  identical(default_effective_hash, file_sha256(default_effective_path)),
+  "The default effective hash must match the written file bytes."
+)
+assert_true(
+  identical(default_effective_hash, file_sha256(base_spec_path)),
+  "The default effective hash must preserve the base specification hash."
+)
+
+small_effective_path <- file.path(
+  sim_config_dir,
+  "small-effective.json"
+)
+small_effective_hash <- write_effective_simulator_spec(
+  base_spec_path = base_spec_path,
+  population_size = 37L,
+  output_path = small_effective_path
+)
+small_effective <- jsonlite::fromJSON(
+  txt = small_effective_path,
+  simplifyVector = FALSE
+)
+base_spec <- jsonlite::fromJSON(
+  txt = base_spec_path,
+  simplifyVector = FALSE
+)
+assert_true(
+  identical(as.integer(small_effective$population$n), 37L),
+  "The effective specification must contain the configured population size."
+)
+assert_true(
+  identical(small_effective_hash, file_sha256(small_effective_path)),
+  "The effective specification hash must match the written file bytes."
+)
+base_without_size <- base_spec
+base_without_size$population$n <- NULL
+effective_without_size <- small_effective
+effective_without_size$population$n <- NULL
+assert_true(
+  identical(base_without_size, effective_without_size),
+  "Only population.n may differ in the effective specification."
+)
+assert_true(
+  identical(
+    readBin(
+      con = base_spec_path,
+      what = "raw",
+      n = file.info(base_spec_path)$size
+    ),
+    base_bytes
+  ),
+  "Creating an effective specification must not modify the base file."
+)
+
+spaced_base_path <- file.path(sim_config_dir, "spaced-base.json")
+spaced_output_path <- file.path(sim_config_dir, "spaced-effective.json")
+spaced_lines <- c(
+  "{",
+  "  \"population\": {",
+  "    \"n\": 1e4,",
+  "    \"calendar_start\": \"2016-01-01\"",
+  "  },",
+  "  \"seed\": 42",
+  "}",
+  ""
+)
+writeLines(
+  text = spaced_lines,
+  con = spaced_base_path,
+  useBytes = TRUE
+)
+invisible(
+  write_effective_simulator_spec(
+    base_spec_path = spaced_base_path,
+    population_size = 12L,
+    output_path = spaced_output_path
+  )
+)
+spaced_effective_lines <- readLines(spaced_output_path, warn = FALSE)
+assert_true(
+  identical(
+    spaced_effective_lines,
+    sub(
+      pattern = '"n": 1e4',
+      replacement = '"n": 12',
+      x = spaced_lines,
+      fixed = TRUE
+    )
+  ),
+  "Effective JSON editing must preserve surrounding formatting and bytes."
+)
+
+malformed_spec_path <- file.path(sim_config_dir, "malformed.json")
+writeLines("{not json", malformed_spec_path, useBytes = TRUE)
+expect_error(
+  write_effective_simulator_spec(
+    base_spec_path = malformed_spec_path,
+    population_size = 10L,
+    output_path = file.path(sim_config_dir, "malformed-out.json")
+  ),
+  "Could not parse base simulator specification",
+  "Malformed base JSON must fail."
+)
+
+missing_n_spec_path <- file.path(sim_config_dir, "missing-n.json")
+writeLines("{\"population\":{}}", missing_n_spec_path, useBytes = TRUE)
+expect_error(
+  write_effective_simulator_spec(
+    base_spec_path = missing_n_spec_path,
+    population_size = 10L,
+    output_path = file.path(sim_config_dir, "missing-n-out.json")
+  ),
+  "population.n",
+  "A base specification without population.n must fail."
+)
+
+non_numeric_spec_path <- file.path(sim_config_dir, "non-numeric-n.json")
+writeLines(
+  "{\"population\":{\"n\":\"10\"}}",
+  non_numeric_spec_path,
+  useBytes = TRUE
+)
+expect_error(
+  write_effective_simulator_spec(
+    base_spec_path = non_numeric_spec_path,
+    population_size = 10L,
+    output_path = file.path(sim_config_dir, "non-numeric-n-out.json")
+  ),
+  "population.n",
+  "A non-numeric base population.n must fail."
+)
+
+duplicate_n_spec_path <- file.path(sim_config_dir, "duplicate-n.json")
+writeLines(
+  "{\"population\":{\"n\":10,\"n\":20}}",
+  duplicate_n_spec_path,
+  useBytes = TRUE
+)
+expect_error(
+  write_effective_simulator_spec(
+    base_spec_path = duplicate_n_spec_path,
+    population_size = 10L,
+    output_path = file.path(sim_config_dir, "duplicate-n-out.json")
+  ),
+  "duplicate object key",
+  "Duplicate JSON keys must fail rather than editing an ambiguous value."
+)
+
+# ---------------------------------------------------------------------------
+# CLI parsing and pre-run safety
+# ---------------------------------------------------------------------------
+default_args <- parse_simulation_args(character(0))
+assert_true(
+  identical(
+    default_args,
+    list(
+      out_dir = "simulation-output/gp-pilot",
+      config_path = "config/simulation.yaml"
+    )
+  ),
+  "Zero CLI arguments must use the pilot output and default config."
+)
+one_arg <- parse_simulation_args("simulation-output/custom")
+assert_true(
+  identical(
+    one_arg,
+    list(
+      out_dir = "simulation-output/custom",
+      config_path = "config/simulation.yaml"
+    )
+  ),
+  "One CLI argument must preserve its output-directory meaning."
+)
+two_args <- parse_simulation_args(
+  c("simulation-output/custom", "config/alternate.yaml")
+)
+assert_true(
+  identical(
+    two_args,
+    list(
+      out_dir = "simulation-output/custom",
+      config_path = "config/alternate.yaml"
+    )
+  ),
+  "Two CLI arguments must select output directory and config."
+)
+expect_error(
+  parse_simulation_args(c("a", "b", "c")),
+  "Usage:",
+  "More than two CLI arguments must fail."
+)
+
+invalid_config_path <- file.path(sim_config_dir, "invalid-run.yaml")
+writeLines("population_size: 0", invalid_config_path, useBytes = TRUE)
+invalid_out_dir <- file.path(sim_config_dir, "invalid-run-out")
+expect_error(
+  run_simulation(
+    out_dir = invalid_out_dir,
+    config_path = invalid_config_path
+  ),
+  "population_size",
+  "An invalid run configuration must fail before creating output."
+)
+assert_true(
+  !file.exists(invalid_out_dir) &&
+    !file.exists(file.path(sim_config_dir, ".invalid-run-out.lock")) &&
+    length(list.files(
+      path = sim_config_dir,
+      pattern = "^\\..*\\.staging\\.",
+      all.files = TRUE
+    )) == 0L,
+  "An invalid configuration must leave no output, lock, or staging path."
+)
+
+# ---------------------------------------------------------------------------
+# Optional small end-to-end simulation with the pinned simulator
+# ---------------------------------------------------------------------------
+if (requireNamespace(package = "omopsimR", quietly = TRUE)) {
+  integration_dir <- tempfile(pattern = "sim-integration-")
+  dir.create(path = integration_dir)
+  on.exit(
+    unlink(integration_dir, recursive = TRUE, force = TRUE),
+    add = TRUE
+  )
+  integration_config <- file.path(integration_dir, "simulation.yaml")
+  writeLines("population_size: 12", integration_config, useBytes = TRUE)
+  integration_out <- file.path(integration_dir, "run")
+  integration_result <- run_simulation(
+    out_dir = integration_out,
+    config_path = integration_config
+  )
+  integration_summary <- readr::read_csv(
+    file = integration_result$summary_path,
+    show_col_types = FALSE
+  )
+  assert_true(
+    all(integration_summary$source_persons == 12L),
+    "Integration run summary must report the configured source size."
+  )
+  assert_true(
+    identical(
+      integration_result$effective_spec_sha256,
+      file_sha256(integration_result$effective_spec_path)
+    ),
+    "Integration output must hash the effective simulator specification."
+  )
+  assert_true(
+    identical(
+      unique(integration_summary$spec_sha256),
+      integration_result$effective_spec_sha256
+    ),
+    "Integration summary must repeat the effective specification hash."
+  )
+  effective_run_spec <- jsonlite::fromJSON(
+    txt = integration_result$effective_spec_path,
+    simplifyVector = FALSE
+  )
+  assert_true(
+    identical(as.integer(effective_run_spec$population$n), 12L),
+    "Integration effective specification must contain the configured size."
+  )
+  integration_con <- DBI::dbConnect(
+    drv = duckdb::duckdb(shared_home = FALSE),
+    dbdir = integration_result$db_path,
+    read_only = TRUE
+  )
+  on.exit(
+    if (DBI::dbIsValid(integration_con)) {
+      DBI::dbDisconnect(integration_con, shutdown = TRUE)
+    },
+    add = TRUE
+  )
+  person_count <- DBI::dbGetQuery(
+    conn = integration_con,
+    statement = "SELECT COUNT(*) AS n FROM main.person"
+  )
+  assert_true(
+    as.numeric(person_count$n[[1L]]) == 12,
+    "Integration database must contain the configured population size."
+  )
+  assert_true(
+    !file.exists(file.path(integration_dir, ".run.lock")),
+    "Integration run must remove its lock after publication."
+  )
+} else {
+  message(
+    "Skipping end-to-end simulation check: omopsimR is not installed."
+  )
+}
+
 cat("Simulated-cohort checks passed.\n")

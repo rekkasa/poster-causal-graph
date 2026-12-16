@@ -84,20 +84,41 @@ The `backend` field should report `"extendr"`.
 
 ## Generate the pilot
 
+Configure the number of simulated people in
+[`config/simulation.yaml`](config/simulation.yaml), which supplies the default
+10,000-person pilot:
+
+```yaml
+population_size: 10000
+```
+
+The value must be a positive whole number and controls the number of rows in
+`main.person`. Every other simulation setting, including the seed and calendar
+bounds, still comes from `graph/omopsim-spec.json`.
+
 Run the simulation from the project root:
 
 ```sh
 Rscript tests/check-simulated-cohorts.R
 Rscript scripts/generate_simulated_cohorts.R
 Rscript scripts/generate_simulated_cohorts.R simulation-output/my-run
+Rscript scripts/generate_simulated_cohorts.R \
+  simulation-output/larger-run config/larger-simulation.yaml
 ```
 
 The first command runs standalone fixture checks against in-memory DuckDB
-databases without generating patients. The default output directory for the
-frozen 10,000-person GP pilot is `simulation-output/gp-pilot/`; the optional
-argument selects a new output directory, relative to the project root or
-absolute. Population size, seed, calendar bounds, and all other simulation
-settings come only from `graph/omopsim-spec.json`.
+databases without generating patients. When the pinned `omopsimR` is installed,
+it also runs a small end-to-end simulation in a temporary directory. The
+default output directory for the configured pilot is
+`simulation-output/gp-pilot/`; the optional first script argument selects a
+new output directory, relative to the project root or absolute. An optional
+second argument selects an alternate YAML configuration file. Invalid,
+missing, duplicate, or unknown configuration fields are rejected before any
+output is created.
+
+Each run derives a per-run simulator specification from the frozen JSON that
+changes only `population.n`. The derived file and the effective hash are
+recorded in the output so the run can be reproduced.
 
 Generation requires a fresh output path. The script rejects an existing final
 path (including a dangling symlink), reserves the name with an exclusive
@@ -114,6 +135,7 @@ Existing completed output directories are never overwritten.
 
 ```text
 simulation-output/gp-pilot/
+├── effective-omopsim-spec.json
 ├── omopsim.duckdb
 ├── cohort_summary.csv
 └── parquet/
@@ -121,6 +143,10 @@ simulation-output/gp-pilot/
     └── oracle/
 ```
 
+- `effective-omopsim-spec.json` is the exact simulator specification used for
+  this run: the frozen JSON with `population.n` set from the YAML. Its byte
+  hash is recorded in `spec_sha256` in `cohort_summary.csv`. For the default
+  10,000-person configuration, it is byte-identical to the frozen JSON.
 - `parquet/cdm/` and `parquet/oracle/` are the raw simulator exports, including
   the paired oracle Parquet sidecar retained for future validation.
 - `omopsim.duckdb` materializes the OMOP CDM in schema `main` and the derived
@@ -154,6 +180,7 @@ simulation-output/gp-pilot/
 | [`causal-graphs.qmd`](causal-graphs.qmd) | Reproducible scientific report |
 | [`report.qmd`](report.qmd) | Simplified clinical DAG and measurement sketch |
 | [`graph/omopsim-spec.json`](graph/omopsim-spec.json) | Frozen simulator configuration |
+| [`config/simulation.yaml`](config/simulation.yaml) | Per-run population-size configuration |
 | [`graph/nodes.csv`](graph/nodes.csv), [`graph/edges.csv`](graph/edges.csv) | Construct inventory and evidence-backed arrows |
 | [`R/define_causal_graphs.R`](R/define_causal_graphs.R) | Spec reader, graph builder, and adjustment diagnostic |
 | [`scripts/generate_simulated_cohorts.R`](scripts/generate_simulated_cohorts.R) | Pilot generation, recorded cohorts, and CSV summary |
