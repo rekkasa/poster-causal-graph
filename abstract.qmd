@@ -20,67 +20,69 @@ execute:
 ## Background
 
 In observational research, directed acyclic graphs (DAGs) make causal
-assumptions explicit and guide the choice of adjustment variables. Translating
-those variables into phenotypes in the OMOP Common Data Model (CDM), however,
-is a separate step: a clinical construct is not necessarily measured directly
-or completely in healthcare records. CausalGraph is an R package that brings
-the graph and its candidate measurements together to support the design of
-observational studies.
+assumptions explicit and guide the selection of adjustment variables. Using
+those variables in an OMOP study requires phenotypes that represent clinical
+constructs in the Common Data Model (CDM), even when healthcare records are
+incomplete or indirect. CausalGraph is an R package that connects causal
+graphs with candidate measurements to support observational study design.
 
 ## Methods
 
 Analysts can use CausalGraph to build or import a DAG, designate exposures and
 outcomes, and mark variables as unobserved. The package visualizes the graph
-and queries candidate adjustment sets, including backdoor and optimal sets.
-Nodes can be linked to OMOP concept identifiers and phenotype definitions,
-including Capr cohorts and ATLAS JSON; alternative definitions can be
-registered for the same node. CausalGraph also supports graph validation,
-export and import of graph bundles, and generation of bound cohorts in an OMOP
-database when the required definitions and infrastructure are available.
+and identifies candidate adjustment sets, including backdoor and optimal sets.
+Graph nodes can be linked to OMOP concept identifiers and phenotype
+definitions, including Capr cohorts and ATLAS JSON, with alternative
+definitions registered for the same node. CausalGraph also supports graph
+validation, export and import of graph bundles, and generation of bound
+cohorts in an OMOP database when the necessary definitions and infrastructure
+are available.
 
-We illustrate these features with a simulated drug safety question: among
+We illustrate these features using a simulated drug safety question: among
 adults initiating a non-steroidal anti-inflammatory drug (NSAID) for
-osteoarthritis, compare celecoxib with diclofenac, naproxen and ibuprofen
-pooled as a non-selective class. The outcome is a true gastrointestinal (GI)
-bleed during days 1–365 after initiation; death before a qualifying bleed is a
-competing event. We constructed a simplified clinical DAG and queried its
-adjustment sets. We also examined a separate, more detailed graph informed by
-the simulator's data-generating process, comparing oracle-informed and
-OMOP-observed availability assumptions. Candidate phenotypes were informed by
-the vocabulary and records of a 10,000-person simulated OMOP database.
+osteoarthritis, how does celecoxib compare with a pooled non-selective group
+of diclofenac, naproxen and ibuprofen? The outcome is a true gastrointestinal
+(GI) bleed on days 1–365 after initiation, with death before a qualifying
+bleed treated as a competing event. We constructed a simplified clinical DAG
+and queried its adjustment sets. We also examined a more detailed graph
+informed by the simulator's data-generating process, comparing assumptions
+about the availability of simulator states and OMOP records. The vocabulary
+and records of a simulated OMOP database containing 10,000 people informed
+the candidate phenotypes.
 
 ## Results
 
 Under the simplified DAG's assumptions, age at initiation and recorded prior
 peptic-ulcer disease form a sufficient baseline backdoor adjustment set. The
 optimal set also includes active proton-pump inhibitor exposure during
-follow-up, and is therefore not a baseline-only recommendation. In the more
-detailed simulator-informed graph, a baseline backdoor separator was available
-under the oracle assumptions but not under the specified OMOP-only availability
-rules. This is a graph-specific result, not proof of identification in a
-recorded eligible cohort.
+follow-up and is therefore not a baseline-only recommendation. For the more
+detailed simulator-informed graph, a baseline backdoor adjustment set was
+available when simulator states were assumed accessible, but not under the
+specified OMOP-only availability rules. This result is specific to the graph
+and does not establish identification in a recorded eligible cohort.
 
-We specified candidate dated treatment-start, proton-pump inhibitor,
-peptic-ulcer and GI-bleed phenotypes in Capr and illustrated their binding to
-graph nodes. The concept sets are specific to the simulated vocabulary and have
-not been clinically validated. The examples have not generated cohorts; the
-event dates still require study-specific selection and comparison.
+We specified candidate dated phenotypes in Capr for treatment starts,
+proton-pump inhibitor exposure, peptic-ulcer diagnoses and GI-bleed diagnoses,
+and illustrated how to bind them to graph nodes. The concept sets are specific
+to the simulated vocabulary and have not been clinically validated. The
+examples do not generate cohorts; their event dates still require
+study-specific selection and comparison.
 
 ## Conclusions
 
-CausalGraph provides a way to document and carry causal assumptions through
-phenotype selection and cohort generation. It does not establish that the DAG,
-the measurements or an adjustment set are correct; those remain subject to
-scientific review. Future work will assess the candidate phenotypes and explore
-an analysis using CausalGraph with CohortMethod. No treatment effect has yet
-been estimated.
+CausalGraph provides a way to carry documented causal assumptions through
+phenotype selection and cohort generation. The DAG, measurements and adjustment
+sets still require scientific review; the package does not establish their
+correctness. Future work will assess the candidate phenotypes and explore an
+analysis using CausalGraph with CohortMethod. No treatment effect has yet been
+estimated.
 
 ## Illustrative code and DAG
 
-The following example constructs the simplified clinical graph. Its exposure is
-the clinical initiation choice, not a dispensing record; its outcome is a true
-bleed, not a diagnosis code. Recorded histories and active exposures are
-assumed to represent the relevant clinical variables for this illustration.
+The example below constructs the simplified clinical graph. The exposure is
+the clinical initiation choice, not a dispensing record, and the outcome is
+a true bleed, not a diagnosis code. For this illustration, recorded histories
+and active exposures are assumed to represent the relevant clinical variables.
 
 ```{r}
 #| label: build-graph
@@ -137,9 +139,9 @@ CausalGraph::plotCausalGraph(causalGraph = graph) +
 	ggplot2::scale_x_continuous(expand = ggplot2::expansion(mult = 0.25))
 ```
 
-To restrict the backdoor query to baseline candidates, the example marks the
-two follow-up exposure trajectories as unavailable for adjustment on a copy of
-the graph. This does not change their observed status in the displayed DAG.
+To restrict the backdoor query to baseline candidates, we mark the two
+follow-up exposure trajectories as unavailable for adjustment in a copy of the
+graph. Their observed status in the displayed DAG remains unchanged.
 
 ```{r}
 #| label: adjustment-query
@@ -153,10 +155,11 @@ adjustment <- CausalGraph::getAdjustmentSets(
 adjustment[[1L]]$backdoor$nodes
 ```
 
-A phenotype binding connects a graph node to a proposed measurement. This
-example binds dated ulcer diagnoses; identifying diagnoses *before* initiation
-requires a separate comparison with index dates. It requires the optional Capr
-package and is shown without execution or cohort generation.
+A phenotype binding connects a graph node to a proposed measurement. The
+following example binds dated ulcer diagnoses to the prior-ulcer node.
+Identifying diagnoses *before* initiation requires a separate comparison with
+index dates. This example requires the optional Capr package and is shown
+without execution or cohort generation.
 
 ```{r}
 #| label: phenotype-binding
@@ -180,8 +183,8 @@ graph <- CausalGraph::bindPhenotype(
 )
 ```
 
-The following candidates bind recorded celecoxib starts and pooled
-non-selective NSAID starts to the initiation-choice node. As above, the chunks
+The next examples bind recorded celecoxib starts and pooled non-selective
+NSAID starts to the initiation-choice node. Like the ulcer example, they
 require `Capr` and are shown without execution or cohort generation.
 
 ```{r}
@@ -262,9 +265,9 @@ graph <- CausalGraph::bindPhenotype(
 )
 ```
 
-These are alternative bindings on one node; only one is active at a time, and
-the bindings do not automatically create a binary treatment assignment. They
-represent recorded starts, not necessarily clinical initiation, and do not
-implement the eligibility rules for the active-comparator new-user cohorts.
-The [detailed report](report.html) documents the concept searches, source
-counts, and remaining selection and validation steps.
+These bindings are alternatives on one node: only one is active at a time, and
+they do not automatically create a binary treatment assignment. They capture
+recorded starts, which may differ from clinical initiation, and do not implement
+the eligibility rules for the active-comparator new-user cohorts. The
+[report](report.html) describes the concept searches, source counts, and
+remaining selection and validation steps.
