@@ -252,10 +252,10 @@ the graph used for that diagnostic.
 
 ## Phenotypes
 
-This section will define candidate phenotypes for the variables in the
-adjustment set. For now, it contains recorded PPI exposure, peptic-ulcer
-diagnosis, and GI-bleed diagnosis phenotypes. Their concept sets are specific
-to the generated simulator vocabulary and have not been clinically validated.
+This section defines candidate recorded-event phenotypes for the treatment
+arms, PPI exposure, peptic-ulcer diagnosis, and GI-bleed diagnosis. Their
+concept sets are specific to the generated simulator vocabulary and have not
+been clinically validated.
 
 ### Finding PPI concepts in the simulated database
 
@@ -364,6 +364,164 @@ its person-and-date pairs with source records, including repeated and same-day
 starts. Cohort generation may combine events, and the default entry definition
 requires observation at the event date. Neither a recorded start nor this
 baseline window establishes active treatment throughout follow-up.
+
+### Finding treatment concepts in the simulated database
+
+The following search was run against the same 10,000-person database. It
+searches for celecoxib and the three ingredients in the pooled comparator:
+
+```sql
+SELECT concept_id, concept_name, domain_id, vocabulary_id,
+       concept_class_id, standard_concept
+FROM main.concept
+WHERE regexp_matches(
+  lower(concept_name),
+  'celecoxib|diclofenac|naproxen|ibuprofen'
+)
+ORDER BY concept_id;
+```
+
+The search returned four standard RxNorm ingredients and four standard
+clinical drugs. The following query checks the ingredients' descendants and
+their recorded exposure counts:
+
+```sql
+SELECT a.ancestor_concept_id, a.descendant_concept_id, c.concept_name,
+       COUNT(d.drug_exposure_id) AS exposure_records,
+       COUNT(DISTINCT d.person_id) AS people
+FROM main.concept_ancestor AS a
+JOIN main.concept AS c
+  ON c.concept_id = a.descendant_concept_id
+LEFT JOIN main.drug_exposure AS d
+  ON d.drug_concept_id = a.descendant_concept_id
+WHERE a.ancestor_concept_id IN (1118084, 1124300, 1115008, 1177480)
+GROUP BY 1, 2, 3
+ORDER BY 1, 2;
+```
+
+Each ingredient is its own descendant but has no direct exposure records in
+this run. Each has one recorded clinical-drug descendant:
+
+| Arm | Ingredient concept | Product concept | Recorded product | Records | People |
+|---|---:|---:|---|---:|---:|
+| Celecoxib | 1118084 | 19029025 | Celecoxib 200 mg oral capsule | 13,467 | 1,337 |
+| Non-selective | 1124300 | 40162359 | Diclofenac sodium 75 mg delayed-release oral tablet | 5,712 | 517 |
+| Non-selective | 1115008 | 19019273 | Naproxen 500 mg oral tablet | 4,952 | 433 |
+| Non-selective | 1177480 | 19019072 | Ibuprofen 400 mg oral tablet | 3,222 | 291 |
+
+The same four product-to-ingredient links are present in `drug_strength`. The
+three comparator products have 13,886 records for 1,241 distinct people in
+total. These are source record counts, not generated cohort counts. This
+name-based search and the resulting concept sets are specific to the simulated
+database, not a complete review for other vocabularies.
+
+### Recorded celecoxib exposure starts
+
+The candidate uses the celecoxib ingredient and its descendants in
+`drug_exposure`. Like the PPI example, it requests all qualifying starts and
+sets cohort exit to the start date.
+
+```{r}
+#| label: celecoxib-phenotype
+#| dev: ragg_png
+#| eval: false
+celecoxib_concepts <- Capr::cs(
+  Capr::descendants(
+    1118084L
+  ),
+  name = "Celecoxib"
+)
+
+celecoxib_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::drugExposure(
+      conceptSet = celecoxib_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+phenotype_graph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotype_graph,
+  node = "NSAID initiation choice",
+  type = "capr",
+  definition = celecoxib_cohort,
+  alias = "celecoxib_starts"
+)
+```
+
+### Recorded non-selective NSAID exposure starts
+
+The comparator candidate pools the diclofenac, naproxen, and ibuprofen
+ingredients and their descendants. It likewise requests all qualifying
+`drug_exposure` starts and sets cohort exit to the start date.
+
+```{r}
+#| label: non-selective-nsaid-phenotype
+#| dev: ragg_png
+#| eval: false
+non_selective_nsaid_concepts <- Capr::cs(
+  Capr::descendants(
+    1124300L,
+    1115008L,
+    1177480L
+  ),
+  name = "Diclofenac, naproxen and ibuprofen"
+)
+
+non_selective_nsaid_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::drugExposure(
+      conceptSet = non_selective_nsaid_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+phenotype_graph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotype_graph,
+  node = "NSAID initiation choice",
+  type = "capr",
+  definition = non_selective_nsaid_cohort,
+  alias = "non_selective_nsaid_starts"
+)
+```
+
+These examples follow the PPI chunk and bind to the same cloned graph. They
+require `Capr`, are not executed when rendering, and do not generate database
+cohort rows. The two bindings are alternative candidate event phenotypes on
+the choice node, not an automatic binary treatment assignment; only one
+binding is active at a time. Recorded dispensing starts are proxies for
+clinical initiation and do not establish ingestion.
+
+Neither candidate alone implements the study's active-comparator new-user
+cohorts. A subsequent selection must require adult age, prior recorded OA,
+365 days of prior observation, and no exposure to either arm overlapping
+the preceding 365 days; exclude dates with starts in both arms; and select
+the first eligible date per person within the study calendar. The full
+recorded entry and follow-up rules are in
+[the detailed report](causal-graphs.html). Before use, compare generated
+person-and-date pairs with source records, including repeated and same-day
+starts. Cohort generation may combine events, and the default entry
+definition requires observation at the event date.
 
 ### Finding peptic-ulcer concepts in the simulated database
 

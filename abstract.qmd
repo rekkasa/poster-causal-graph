@@ -60,11 +60,11 @@ under the oracle assumptions but not under the specified OMOP-only availability
 rules. This is a graph-specific result, not proof of identification in a
 recorded eligible cohort.
 
-We specified candidate dated proton-pump inhibitor, peptic-ulcer and GI-bleed
-phenotypes in Capr and illustrated their binding to graph nodes. The concept
-sets are specific to the simulated vocabulary and have not been clinically
-validated. The examples have not generated cohorts; their event dates still
-need to be related to NSAID initiation.
+We specified candidate dated treatment-start, proton-pump inhibitor,
+peptic-ulcer and GI-bleed phenotypes in Capr and illustrated their binding to
+graph nodes. The concept sets are specific to the simulated vocabulary and have
+not been clinically validated. The examples have not generated cohorts; the
+event dates still require study-specific selection and comparison.
 
 ## Conclusions
 
@@ -85,27 +85,45 @@ assumed to represent the relevant clinical variables for this illustration.
 ```{r}
 #| label: build-graph
 #| dev: ragg_png
-graph <- CausalGraph::emptyCausalGraph(name = "NSAID safety example") |>
-	CausalGraph::addNode(name = c(
-		"Age", "Prior ulcer", "Prior GI bleed", "NSAID initiation",
-		"Active NSAID", "Active PPI", "GI bleed within 365 days"
-	)) |>
-	CausalGraph::addCausal(
-		cause = "Age",
-		effect = c("NSAID initiation", "Active PPI", "GI bleed within 365 days")
-	) |>
-	CausalGraph::addCausal(
-		cause = "Prior ulcer",
-		effect = c("NSAID initiation", "Active PPI", "GI bleed within 365 days")
-	) |>
-	CausalGraph::addCausal(cause = "Prior GI bleed", effect = "GI bleed within 365 days") |>
-	CausalGraph::addCausal(cause = "NSAID initiation", effect = "Active NSAID") |>
-	CausalGraph::addCausal(
-		cause = c("Active NSAID", "Active PPI"),
-		effect = "GI bleed within 365 days"
-	) |>
-	CausalGraph::setExposure(node = "NSAID initiation") |>
-	CausalGraph::setOutcome(node = "GI bleed within 365 days")
+graph <- CausalGraph::emptyCausalGraph(
+  name = "NSAID safety example"
+) |>
+  CausalGraph::addNode(
+    name = c(
+      "Age", "Prior ulcer", "Prior GI bleed", "NSAID initiation choice",
+      "Active NSAID", "Active PPI", "GI bleed within 365 days"
+    )
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Age",
+    effect = c(
+      "NSAID initiation choice", "Active PPI", "GI bleed within 365 days"
+    )
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior ulcer",
+    effect = c(
+      "NSAID initiation choice", "Active PPI", "GI bleed within 365 days"
+    )
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior GI bleed",
+    effect = "GI bleed within 365 days"
+  ) |>
+  CausalGraph::addCausal(
+    cause = "NSAID initiation choice",
+    effect = "Active NSAID"
+  ) |>
+  CausalGraph::addCausal(
+    cause = c("Active NSAID", "Active PPI"),
+    effect = "GI bleed within 365 days"
+  ) |>
+  CausalGraph::setExposure(
+    node = "NSAID initiation choice"
+  ) |>
+  CausalGraph::setOutcome(
+    node = "GI bleed within 365 days"
+  )
 ```
 
 ```{r}
@@ -161,3 +179,92 @@ graph <- CausalGraph::bindPhenotype(
 	alias = "ulcer_starts"
 )
 ```
+
+The following candidates bind recorded celecoxib starts and pooled
+non-selective NSAID starts to the initiation-choice node. As above, the chunks
+require `Capr` and are shown without execution or cohort generation.
+
+```{r}
+#| label: celecoxib-binding
+#| eval: false
+#| dev: ragg_png
+celecoxib_concepts <- Capr::cs(
+  Capr::descendants(
+    1118084L
+  ),
+  name = "Celecoxib"
+)
+
+celecoxib_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::drugExposure(
+      conceptSet = celecoxib_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+graph <- CausalGraph::bindPhenotype(
+  causalGraph = graph,
+  node = "NSAID initiation choice",
+  type = "capr",
+  definition = celecoxib_cohort,
+  alias = "celecoxib_starts"
+)
+```
+
+```{r}
+#| label: non-selective-nsaid-binding
+#| eval: false
+#| dev: ragg_png
+non_selective_nsaid_concepts <- Capr::cs(
+  Capr::descendants(
+    1124300L,
+    1115008L,
+    1177480L
+  ),
+  name = "Diclofenac, naproxen and ibuprofen"
+)
+
+non_selective_nsaid_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::drugExposure(
+      conceptSet = non_selective_nsaid_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+graph <- CausalGraph::bindPhenotype(
+  causalGraph = graph,
+  node = "NSAID initiation choice",
+  type = "capr",
+  definition = non_selective_nsaid_cohort,
+  alias = "non_selective_nsaid_starts"
+)
+```
+
+These are alternative bindings on one node; only one is active at a time, and
+the bindings do not automatically create a binary treatment assignment. They
+represent recorded starts, not necessarily clinical initiation, and do not
+implement the eligibility rules for the active-comparator new-user cohorts.
+The [detailed report](report.html) documents the concept searches, source
+counts, and remaining selection and validation steps.
