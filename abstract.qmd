@@ -1,0 +1,69 @@
+---
+title: "From causal graphs to phenotypes: an illustrative NSAID safety study using CausalGraph"
+author:
+  - name: Alexandros Rekkas
+    affiliation:
+      - name: Institute of Applied Biosciences, Centre for Research and Technology Hellas, Thessaloniki, Greece
+  - name: Egill Fridgeirsson
+    affiliation:
+      - name: Department of Medical Informatics, Erasmus University Medical Center, Rotterdam, The Netherlands
+format:
+  html: default
+  typst: default
+---
+
+## Background
+
+Observational studies using the OMOP Common Data Model (CDM) must connect
+clinical questions and causal assumptions to healthcare records. Directed
+acyclic graphs (DAGs) make these assumptions explicit, but their variables do
+not necessarily correspond directly to recorded diagnoses or drug exposures.
+We illustrate how the R package CausalGraph can help bridge this gap in a
+simulated drug safety study.
+
+## Methods
+
+We consider adults initiating a non-steroidal anti-inflammatory drug (NSAID)
+for osteoarthritis and compare celecoxib with the pooled non-selective
+NSAIDs diclofenac, naproxen and ibuprofen. The clinical outcome is a true
+gastrointestinal (GI) bleed during days 1–365 after initiation, with death
+before a qualifying bleed treated as a competing event.
+
+We constructed a simplified clinical DAG in CausalGraph and queried adjustment
+sets for the effect of initiation. Separately, we examined a more detailed
+graph informed by the simulator's data-generating process, comparing an
+oracle-informed view with an OMOP-observed view that marks constructs without
+an exact CDM field as unobserved. To develop candidate phenotypes, we searched
+the vocabulary and source records of a 10,000-person simulated OMOP database.
+Using Capr, we specified dated proton-pump inhibitor (PPI), peptic-ulcer and
+GI-bleed events and illustrated how to bind these definitions to graph nodes.
+
+## Results
+
+Under the assumptions of the simplified graph, age at initiation and recorded
+prior peptic-ulcer disease form a sufficient baseline backdoor adjustment set.
+Prior GI bleeding predicts the outcome but does not cause treatment choice in
+this graph. The graph's optimal adjustment set also includes active PPI
+exposure during follow-up and is therefore not a baseline-only recommendation.
+
+In the more detailed simulator-informed graph, a baseline backdoor separator
+was available under the oracle assumptions but not under the specified
+OMOP-only availability rules. This result is conditional on the graph and does
+not establish identification in a recorded eligible cohort.
+
+The simulated source database contained 2,680 peptic-ulcer diagnosis records
+for 918 people and 527 GI-bleed diagnosis records for 304 people. These counts
+describe source records, not generated phenotypes or study cohorts. The
+candidate concept sets are specific to the simulator vocabulary and have not
+been clinically validated. The Capr examples do not generate cohorts when
+rendered; their event dates still need to be linked to NSAID initiation.
+
+## Conclusions
+
+This work illustrates how causal graphs can make adjustment assumptions
+explicit and distinguish clinical constructs from candidate measurements in
+OMOP data. The contrasting graphs show why adjustment conclusions depend on
+both causal assumptions and measurement availability. Before analysis, the
+candidate phenotypes need to be generated and assessed. Future work will
+explore an analysis using CausalGraph with CohortMethod; no treatment effect
+has yet been estimated.
