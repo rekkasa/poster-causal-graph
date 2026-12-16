@@ -1,5 +1,5 @@
 ---
-title: "From causal graphs to phenotypes: an illustrative NSAID safety study using CausalGraph"
+title: "CausalGraph: connecting causal assumptions and phenotypes in OMOP studies"
 author:
   - name: Alexandros Rekkas
     affiliation:
@@ -10,60 +10,152 @@ author:
 format:
   html: default
   typst: default
+execute:
+  warning: false
+  message: false
 ---
 
 ## Background
 
-Observational studies using the OMOP Common Data Model (CDM) must connect
-clinical questions and causal assumptions to healthcare records. Directed
-acyclic graphs (DAGs) make these assumptions explicit, but their variables do
-not necessarily correspond directly to recorded diagnoses or drug exposures.
-We illustrate how the R package CausalGraph can help bridge this gap in a
-simulated drug safety study.
+In observational research, directed acyclic graphs (DAGs) make causal
+assumptions explicit and guide the choice of adjustment variables. Translating
+those variables into phenotypes in the OMOP Common Data Model (CDM), however,
+is a separate step: a clinical construct is not necessarily measured directly
+or completely in healthcare records. CausalGraph is an R package that brings
+the graph and its candidate measurements together to support the design of
+observational studies.
 
 ## Methods
 
-We consider adults initiating a non-steroidal anti-inflammatory drug (NSAID)
-for osteoarthritis and compare celecoxib with the pooled non-selective
-NSAIDs diclofenac, naproxen and ibuprofen. The clinical outcome is a true
-gastrointestinal (GI) bleed during days 1–365 after initiation, with death
-before a qualifying bleed treated as a competing event.
+Analysts can use CausalGraph to build or import a DAG, designate exposures and
+outcomes, and mark variables as unobserved. The package visualizes the graph
+and queries candidate adjustment sets, including backdoor and optimal sets.
+Nodes can be linked to OMOP concept identifiers and phenotype definitions,
+including Capr cohorts and ATLAS JSON; alternative definitions can be
+registered for the same node. CausalGraph also supports graph validation,
+export and import of graph bundles, and generation of bound cohorts in an OMOP
+database when the required definitions and infrastructure are available.
 
-We constructed a simplified clinical DAG in CausalGraph and queried adjustment
-sets for the effect of initiation. Separately, we examined a more detailed
-graph informed by the simulator's data-generating process, comparing an
-oracle-informed view with an OMOP-observed view that marks constructs without
-an exact CDM field as unobserved. To develop candidate phenotypes, we searched
-the vocabulary and source records of a 10,000-person simulated OMOP database.
-Using Capr, we specified dated proton-pump inhibitor (PPI), peptic-ulcer and
-GI-bleed events and illustrated how to bind these definitions to graph nodes.
+We illustrate these features with a simulated drug safety question: among
+adults initiating a non-steroidal anti-inflammatory drug (NSAID) for
+osteoarthritis, compare celecoxib with diclofenac, naproxen and ibuprofen
+pooled as a non-selective class. The outcome is a true gastrointestinal (GI)
+bleed during days 1–365 after initiation; death before a qualifying bleed is a
+competing event. We constructed a simplified clinical DAG and queried its
+adjustment sets. We also examined a separate, more detailed graph informed by
+the simulator's data-generating process, comparing oracle-informed and
+OMOP-observed availability assumptions. Candidate phenotypes were informed by
+the vocabulary and records of a 10,000-person simulated OMOP database.
 
 ## Results
 
-Under the assumptions of the simplified graph, age at initiation and recorded
-prior peptic-ulcer disease form a sufficient baseline backdoor adjustment set.
-Prior GI bleeding predicts the outcome but does not cause treatment choice in
-this graph. The graph's optimal adjustment set also includes active PPI
-exposure during follow-up and is therefore not a baseline-only recommendation.
+Under the simplified DAG's assumptions, age at initiation and recorded prior
+peptic-ulcer disease form a sufficient baseline backdoor adjustment set. The
+optimal set also includes active proton-pump inhibitor exposure during
+follow-up, and is therefore not a baseline-only recommendation. In the more
+detailed simulator-informed graph, a baseline backdoor separator was available
+under the oracle assumptions but not under the specified OMOP-only availability
+rules. This is a graph-specific result, not proof of identification in a
+recorded eligible cohort.
 
-In the more detailed simulator-informed graph, a baseline backdoor separator
-was available under the oracle assumptions but not under the specified
-OMOP-only availability rules. This result is conditional on the graph and does
-not establish identification in a recorded eligible cohort.
-
-The simulated source database contained 2,680 peptic-ulcer diagnosis records
-for 918 people and 527 GI-bleed diagnosis records for 304 people. These counts
-describe source records, not generated phenotypes or study cohorts. The
-candidate concept sets are specific to the simulator vocabulary and have not
-been clinically validated. The Capr examples do not generate cohorts when
-rendered; their event dates still need to be linked to NSAID initiation.
+We specified candidate dated proton-pump inhibitor, peptic-ulcer and GI-bleed
+phenotypes in Capr and illustrated their binding to graph nodes. The concept
+sets are specific to the simulated vocabulary and have not been clinically
+validated. The examples have not generated cohorts; their event dates still
+need to be related to NSAID initiation.
 
 ## Conclusions
 
-This work illustrates how causal graphs can make adjustment assumptions
-explicit and distinguish clinical constructs from candidate measurements in
-OMOP data. The contrasting graphs show why adjustment conclusions depend on
-both causal assumptions and measurement availability. Before analysis, the
-candidate phenotypes need to be generated and assessed. Future work will
-explore an analysis using CausalGraph with CohortMethod; no treatment effect
-has yet been estimated.
+CausalGraph provides a way to document and carry causal assumptions through
+phenotype selection and cohort generation. It does not establish that the DAG,
+the measurements or an adjustment set are correct; those remain subject to
+scientific review. Future work will assess the candidate phenotypes and explore
+an analysis using CausalGraph with CohortMethod. No treatment effect has yet
+been estimated.
+
+## Illustrative code and DAG
+
+The following example constructs the simplified clinical graph. Its exposure is
+the clinical initiation choice, not a dispensing record; its outcome is a true
+bleed, not a diagnosis code. Recorded histories and active exposures are
+assumed to represent the relevant clinical variables for this illustration.
+
+```{r}
+#| label: build-graph
+#| dev: ragg_png
+graph <- CausalGraph::emptyCausalGraph(name = "NSAID safety example") |>
+	CausalGraph::addNode(name = c(
+		"Age", "Prior ulcer", "Prior GI bleed", "NSAID initiation",
+		"Active NSAID", "Active PPI", "GI bleed within 365 days"
+	)) |>
+	CausalGraph::addCausal(
+		cause = "Age",
+		effect = c("NSAID initiation", "Active PPI", "GI bleed within 365 days")
+	) |>
+	CausalGraph::addCausal(
+		cause = "Prior ulcer",
+		effect = c("NSAID initiation", "Active PPI", "GI bleed within 365 days")
+	) |>
+	CausalGraph::addCausal(cause = "Prior GI bleed", effect = "GI bleed within 365 days") |>
+	CausalGraph::addCausal(cause = "NSAID initiation", effect = "Active NSAID") |>
+	CausalGraph::addCausal(
+		cause = c("Active NSAID", "Active PPI"),
+		effect = "GI bleed within 365 days"
+	) |>
+	CausalGraph::setExposure(node = "NSAID initiation") |>
+	CausalGraph::setOutcome(node = "GI bleed within 365 days")
+```
+
+```{r}
+#| label: fig-nsaid-dag
+#| fig-cap: "Simplified clinical DAG for NSAID initiation and gastrointestinal bleeding. Active exposures are follow-up trajectories."
+#| fig-width: 11
+#| fig-height: 4
+#| out-width: 100%
+#| dev: ragg_png
+CausalGraph::plotCausalGraph(causalGraph = graph) +
+	ggplot2::scale_x_continuous(expand = ggplot2::expansion(mult = 0.25))
+```
+
+To restrict the backdoor query to baseline candidates, the example marks the
+two follow-up exposure trajectories as unavailable for adjustment on a copy of
+the graph. This does not change their observed status in the displayed DAG.
+
+```{r}
+#| label: adjustment-query
+#| dev: ragg_png
+baselineGraph <- graph$clone(deep = TRUE) |>
+	CausalGraph::setUnobserved(node = c("Active NSAID", "Active PPI"))
+adjustment <- CausalGraph::getAdjustmentSets(
+	causalGraph = baselineGraph,
+	type = "backdoor"
+)
+adjustment[[1L]]$backdoor$nodes
+```
+
+A phenotype binding connects a graph node to a proposed measurement. This
+example binds dated ulcer diagnoses; identifying diagnoses *before* initiation
+requires a separate comparison with index dates. It requires the optional Capr
+package and is shown without execution or cohort generation.
+
+```{r}
+#| label: phenotype-binding
+#| eval: false
+#| dev: ragg_png
+ulcerConcepts <- Capr::cs(4027663L, name = "Simulated peptic ulcer")
+ulcerCohort <- Capr::cohort(
+	entry = Capr::entry(
+		Capr::conditionOccurrence(conceptSet = ulcerConcepts),
+		primaryCriteriaLimit = "All"
+	),
+	exit = Capr::exit(endStrategy = Capr::fixedExit(index = "startDate", offsetDays = 0L)),
+	era = Capr::era(eraDays = 0L)
+)
+graph <- CausalGraph::bindPhenotype(
+	causalGraph = graph,
+	node = "Prior ulcer",
+	type = "capr",
+	definition = ulcerCohort,
+	alias = "ulcer_starts"
+)
+```
