@@ -45,11 +45,13 @@ osteoarthritis, how does celecoxib compare with a pooled non-selective group
 of diclofenac, naproxen and ibuprofen? The outcome is a true gastrointestinal
 (GI) bleed on days 1–365 after initiation, with death before a qualifying
 bleed treated as a competing event. We constructed a simplified clinical DAG
-and queried its adjustment sets. We also examined a more detailed graph
-informed by the simulator's data-generating process, comparing assumptions
-about the availability of simulator states and OMOP records. The vocabulary
-and records of a simulated OMOP database containing 10,000 people informed
-the candidate phenotypes.
+and queried its adjustment sets. Using [omopsim], a synthetic OMOP data
+generator, through its R interface [omopsimR], we generated a general-practice
+database containing 10,000 people. The simulator separates clinical states
+from their recording in healthcare data; its vocabulary and records informed
+the candidate phenotypes. We also examined a more detailed graph informed by
+omopsim's data-generating process, comparing assumptions about the availability
+of simulator states and OMOP records.
 
 ## Results
 
@@ -276,3 +278,5 @@ remaining selection and validation steps.
 [CausalGraph]: https://github.com/rekkasa/CausalGraph
 [Capr]: https://ohdsi.github.io/Capr/
 [CohortMethod]: https://ohdsi.github.io/CohortMethod/
+[omopsim]: https://egillax.github.io/omopsim/
+[omopsimR]: https://egillax.github.io/omopsim/
