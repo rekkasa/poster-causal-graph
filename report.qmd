@@ -559,38 +559,4 @@ selected NSAID index date. The same event phenotype could inform a separately
 defined recorded outcome window. Before use, compare generated person-and-date
 pairs with source records, including repeated and same-day starts. Cohort
 generation may combine events, and the default entry definition requires
-observation at the event date.
-
-## From clinical events to OMOP measurements
-
-The following is a **measurement and derivation sketch**, separate from the
-clinical DAG and not an adjustment graph. It shows why dated histories, rather
-than just the true binary 365-day outcome, are needed to construct the
-recorded outcome.
-
-```{mermaid}
-flowchart LR
-  T["Clinical initiation and treatment history"] --> D["Recorded drug histories"]
-  O["Observation, capture and coding"] --> D
-  O --> B["Recorded GI bleed dates"]
-  H["Retained true GI bleed dates"] --> B
-  D --> I["Recorded index date and arm"]
-  E["Recorded eligibility histories"] --> I
-  O --> I
-  B --> Y["Recorded GI bleed within 365 days"]
-  I --> Y
-```
-
-The recorded index is selected from eligible recorded drug starts and may
-differ from clinical initiation. Observation, ascertainment and coding delays
-affect recorded event dates. A bleed can be inside one 365-day window but
-outside the other, or be missed. Therefore the recorded outcome is not a
-deterministic measurement of the true binary outcome. The sketch omits
-details such as how death truncates histories and observation; see the full
-dated simulator graph and evidence in [the detailed report](causal-graphs.html).
-
-Intervening on a recorded treatment proxy is not automatically equivalent to
-intervening on clinical treatment. Estimating the clinical effect from OMOP
-data requires additional assumptions about treatment and outcome measurement,
-cohort selection, follow-up and unmeasured confounding. No cohort is generated
-and no effect is estimated here.
+  observation at the event date.
