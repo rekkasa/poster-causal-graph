@@ -23,17 +23,17 @@ In observational research, directed acyclic graphs (DAGs) make causal
 assumptions explicit and guide the selection of adjustment variables. Using
 those variables in an OMOP study requires phenotypes that represent clinical
 constructs in the Common Data Model (CDM), even when healthcare records are
-incomplete or indirect. CausalGraph is an R package that connects causal
+incomplete or indirect. [CausalGraph] is an R package that connects causal
 graphs with candidate measurements to support observational study design.
 
 ## Methods
 
-Analysts can use CausalGraph to build or import a DAG, designate exposures and
+Analysts can use [CausalGraph] to build or import a DAG, designate exposures and
 outcomes, and mark variables as unobserved. The package visualizes the graph
 and identifies candidate adjustment sets, including backdoor and optimal sets.
 Graph nodes can be linked to OMOP concept identifiers and phenotype
-definitions, including Capr cohorts and ATLAS JSON, with alternative
-definitions registered for the same node. CausalGraph also supports graph
+definitions, including [Capr] cohorts and ATLAS JSON, with alternative
+definitions registered for the same node. [CausalGraph] also supports graph
 validation, export and import of graph bundles, and generation of bound
 cohorts in an OMOP database when the necessary definitions and infrastructure
 are available.
@@ -61,7 +61,7 @@ available when simulator states were assumed accessible, but not under the
 specified OMOP-only availability rules. This result is specific to the graph
 and does not establish identification in a recorded eligible cohort.
 
-We specified candidate dated phenotypes in Capr for treatment starts,
+We specified candidate dated phenotypes in [Capr] for treatment starts,
 proton-pump inhibitor exposure, peptic-ulcer diagnoses and GI-bleed diagnoses,
 and illustrated how to bind them to graph nodes. The concept sets are specific
 to the simulated vocabulary and have not been clinically validated. The
@@ -70,12 +70,12 @@ study-specific selection and comparison.
 
 ## Conclusions
 
-CausalGraph provides a way to carry documented causal assumptions through
+[CausalGraph] provides a way to carry documented causal assumptions through
 phenotype selection and cohort generation. The DAG, measurements and adjustment
 sets still require scientific review; the package does not establish their
 correctness. Future work will assess the candidate phenotypes and explore an
-analysis using CausalGraph with CohortMethod. No treatment effect has yet been
-estimated.
+analysis using [CausalGraph] with [CohortMethod]. No treatment effect has yet
+been estimated.
 
 ## Illustrative code and DAG
 
@@ -158,7 +158,7 @@ adjustment[[1L]]$backdoor$nodes
 A phenotype binding connects a graph node to a proposed measurement. The
 following example binds dated ulcer diagnoses to the prior-ulcer node.
 Identifying diagnoses *before* initiation requires a separate comparison with
-index dates. This example requires the optional Capr package and is shown
+index dates. This example requires the optional [Capr] package and is shown
 without execution or cohort generation.
 
 ```{r}
@@ -185,7 +185,7 @@ graph <- CausalGraph::bindPhenotype(
 
 The next examples bind recorded celecoxib starts and pooled non-selective
 NSAID starts to the initiation-choice node. Like the ulcer example, they
-require `Capr` and are shown without execution or cohort generation.
+require [Capr] and are shown without execution or cohort generation.
 
 ```{r}
 #| label: celecoxib-binding
@@ -271,3 +271,7 @@ recorded starts, which may differ from clinical initiation, and do not implement
 the eligibility rules for the active-comparator new-user cohorts. The
 [report](report.html) describes the concept searches, source counts, and
 remaining selection and validation steps.
+
+[CausalGraph]: https://github.com/rekkasa/CausalGraph
+[Capr]: https://ohdsi.github.io/Capr/
+[CohortMethod]: https://ohdsi.github.io/CohortMethod/
