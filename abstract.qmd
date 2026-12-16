@@ -11,6 +11,7 @@ format:
   html:
     css: abstract.css
   typst:
+    linkcolor: "0563C1"
     template-partials:
       - typst-template.typ
 execute:
