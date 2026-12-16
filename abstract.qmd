@@ -8,7 +8,8 @@ author:
     affiliation:
       - name: Department of Medical Informatics, Erasmus University Medical Center, Rotterdam, The Netherlands
 format:
-  html: default
+  html:
+    css: abstract.css
   typst:
     template-partials:
       - typst-template.typ
