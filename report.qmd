@@ -203,6 +203,39 @@ directions between two single, all-follow-up nodes would create a cycle.
 
 ## What this implies for adjustment
 
+The optimal adjustment strategy can be queried on the displayed graph:
+
+```{r}
+#| label: clinical-optimal-adjustment
+#| dev: ragg_png
+clinical_optimal <- CausalGraph::getAdjustmentSets(
+  causalGraph = causal_graph,
+  type = "optimal"
+)
+clinical_optimal
+```
+
+For this graph, the optimal set includes recorded active PPI exposure as well
+as age and the two recorded prior histories. Active PPI exposure is a
+follow-up trajectory, so this set is not a baseline-only adjustment
+recommendation. The optimal strategy is distinct from a minimal sufficient
+backdoor set.
+
+The same query on the baseline-only clone reports the optimal candidate as
+unavailable because it includes a disallowed follow-up variable. The engine
+checks its optimal candidate against the role restrictions; it does not
+recompute a constrained optimum.
+
+```{r}
+#| label: baseline-optimal-adjustment
+#| dev: ragg_png
+baseline_optimal <- CausalGraph::getAdjustmentSets(
+  causalGraph = baseline_query,
+  type = "optimal"
+)
+baseline_optimal
+```
+
 Under the assumptions in this simplified graph, **age at initiation and
 recorded prior peptic ulcer disease form a sufficient baseline adjustment
 set**. The baseline-only backdoor query checks this set on a copy of the
@@ -226,6 +259,307 @@ oracle-informed view but not in its OMOP-only view. That is a result for the
 specified full graph and availability rules, not proof of identification in a
 recorded eligible cohort. The simplified figure is for explanation; it is not
 the graph used for that diagnostic.
+
+## Phenotypes
+
+This section will define candidate phenotypes for the variables in the
+adjustment set. For now, it contains recorded PPI exposure, peptic-ulcer
+diagnosis, and GI-bleed diagnosis phenotypes. Their concept sets are specific
+to the generated simulator vocabulary and have not been clinically validated.
+
+### Finding PPI concepts in the simulated database
+
+The following search was run against the `main` schema of the 10,000-person
+database at `simulation-output/gp-10000-20261216/omopsim.duckdb`. It searches
+the available concept names for common PPIs and the class name:
+
+```sql
+SELECT concept_id, concept_name, domain_id, vocabulary_id,
+       concept_class_id, standard_concept
+FROM main.concept
+WHERE regexp_matches(
+  lower(concept_name),
+  'omeprazole|pantoprazole|lansoprazole|rabeprazole|esomeprazole|dexlansoprazole|proton pump'
+)
+ORDER BY concept_id;
+```
+
+The search returned standard RxNorm ingredients omeprazole (`923645`) and
+pantoprazole (`948078`), and two standard clinical drug concepts. The next
+query checks their ancestor links and how often the descendants occur:
+
+```sql
+SELECT a.ancestor_concept_id, a.descendant_concept_id, c.concept_name,
+       COUNT(d.drug_exposure_id) AS exposure_records
+FROM main.concept_ancestor AS a
+JOIN main.concept AS c
+  ON c.concept_id = a.descendant_concept_id
+LEFT JOIN main.drug_exposure AS d
+  ON d.drug_concept_id = a.descendant_concept_id
+WHERE a.ancestor_concept_id IN (923645, 948078)
+GROUP BY 1, 2, 3
+ORDER BY 1, 2;
+```
+
+The ingredient concepts are their own descendants but have no direct drug
+exposure records in this run. Their recorded product descendants are:
+
+| Ingredient | Product concept | Recorded product | Records |
+|---|---:|---|---:|
+| Omeprazole | 19019418 | Omeprazole 20 mg delayed-release oral capsule | 9,013 |
+| Pantoprazole | 19080217 | Pantoprazole 40 mg delayed-release oral tablet | 1,329 |
+
+These two products have 10,342 records for 1,190 distinct people in the
+source database; some people have records for both products. These are source
+record counts, not generated cohort counts. Searching names is a
+simulator-specific discovery step, not a complete PPI concept-set review for
+other databases.
+
+### Recorded PPI exposure starts
+
+The candidate uses the two ingredient concepts and their descendants, with
+`drug_exposure` as the entry event. It requests all qualifying starts, rather
+than just the first, and sets cohort exit to the start date. It does not impose
+an NSAID-relative window or restrict the cohort to NSAID initiators.
+
+```{r}
+#| label: ppi-phenotype
+#| dev: ragg_png
+#| eval: false
+ppi_concepts <- Capr::cs(
+  Capr::descendants(
+    923645L,
+    948078L
+  ),
+  name = "PPI: omeprazole and pantoprazole"
+)
+
+ppi_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::drugExposure(
+      conceptSet = ppi_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+phenotype_graph <- causal_graph$clone(
+  deep = TRUE
+)
+phenotype_graph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotype_graph,
+  node = "Recorded active PPI exposure",
+  type = "capr",
+  definition = ppi_cohort,
+  alias = "ppi_starts"
+)
+```
+
+The example requires `Capr` and is not executed when rendering this report.
+It defines and binds a candidate but does not generate database cohort rows.
+The binding is a **candidate event-based proxy**, not an exact measurement of
+the graph node's follow-up exposure trajectory. A later step must compare PPI
+start dates with the selected NSAID index dates; the proposed baseline window
+is days −180 through 0. Before using the phenotype, generate it and compare
+its person-and-date pairs with source records, including repeated and same-day
+starts. Cohort generation may combine events, and the default entry definition
+requires observation at the event date. Neither a recorded start nor this
+baseline window establishes active treatment throughout follow-up.
+
+### Finding peptic-ulcer concepts in the simulated database
+
+The following search was run against the same 10,000-person database. It
+searches for peptic, gastric, duodenal and gastrojejunal ulcer concept names:
+
+```sql
+SELECT concept_id, concept_name, domain_id, vocabulary_id,
+       concept_class_id, standard_concept
+FROM main.concept
+WHERE regexp_matches(
+  lower(concept_name),
+  'peptic ulcer|gastric ulcer|duodenal ulcer|gastrojejunal ulcer'
+)
+ORDER BY concept_id;
+```
+
+The search returned standard condition concept `4027663`, labelled
+`Synthetic condition: peptic ulcer`, and two non-standard ICD source concepts
+(`35208227` and `44825505`). The following query checks the standard concept's
+descendants and recorded condition occurrences:
+
+```sql
+SELECT a.ancestor_concept_id, a.descendant_concept_id, c.concept_name,
+       COUNT(d.condition_occurrence_id) AS condition_records
+FROM main.concept_ancestor AS a
+JOIN main.concept AS c
+  ON c.concept_id = a.descendant_concept_id
+LEFT JOIN main.condition_occurrence AS d
+  ON d.condition_concept_id = a.descendant_concept_id
+WHERE a.ancestor_concept_id = 4027663
+GROUP BY 1, 2, 3
+ORDER BY 1, 2;
+```
+
+The only descendant in this simulator vocabulary is the concept itself. It
+appears in 2,680 condition records for 918 distinct people; all of those
+records have source value `K27.9` and source concept `35208227`. These are
+source record counts, not generated cohort counts. This name-based search and
+the resulting single-concept set are specific to the simulated database, not a
+complete peptic-ulcer phenotype for other databases.
+
+### Recorded peptic-ulcer diagnosis starts
+
+The candidate uses concept `4027663` in `condition_occurrence`. It requests all
+qualifying starts and sets cohort exit to the start date. It does not impose
+an NSAID-relative window or restrict the cohort to NSAID initiators.
+
+```{r}
+#| label: peptic-ulcer-phenotype
+#| dev: ragg_png
+#| eval: false
+ulcer_concepts <- Capr::cs(
+  4027663L,
+  name = "Simulated peptic ulcer"
+)
+
+ulcer_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::conditionOccurrence(
+      conceptSet = ulcer_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+phenotype_graph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotype_graph,
+  node = "Recorded prior peptic ulcer disease",
+  type = "capr",
+  definition = ulcer_cohort,
+  alias = "ulcer_starts"
+)
+```
+
+This example follows the PPI chunk and binds to the same cloned graph. It
+requires `Capr`, is not executed when rendering, and does not generate database
+cohort rows. The binding supplies dated recorded diagnoses; determining whether
+a diagnosis is *prior* requires a later comparison with the selected NSAID
+index date. Before use, compare generated person-and-date pairs with source
+records, including repeated and same-day starts. Cohort generation may combine
+events, and the default entry definition requires observation at the event
+date.
+
+### Finding GI-bleed concepts in the simulated database
+
+The following search was run against the same 10,000-person database. It
+searches for GI bleeding, gastrointestinal hemorrhage, melena and hematemesis
+concept names, including alternative spellings:
+
+```sql
+SELECT concept_id, concept_name, domain_id, vocabulary_id,
+       concept_class_id, standard_concept
+FROM main.concept
+WHERE regexp_matches(
+  lower(concept_name),
+  'gastrointestinal (hemorrhage|haemorrhage|bleed)|gi bleed|gastrointestinal tract hemorrhage|melena|hematemesis|haematemesis'
+)
+ORDER BY concept_id;
+```
+
+The search returned standard condition concept `192671`, labelled
+`Synthetic condition: gastrointestinal hemorrhage`, and non-standard ICD-10-CM
+source concept `35208414`. The following query checks the standard concept's
+descendants and recorded condition occurrences:
+
+```sql
+SELECT a.ancestor_concept_id, a.descendant_concept_id, c.concept_name,
+       COUNT(d.condition_occurrence_id) AS condition_records
+FROM main.concept_ancestor AS a
+JOIN main.concept AS c
+  ON c.concept_id = a.descendant_concept_id
+LEFT JOIN main.condition_occurrence AS d
+  ON d.condition_concept_id = a.descendant_concept_id
+WHERE a.ancestor_concept_id = 192671
+GROUP BY 1, 2, 3
+ORDER BY 1, 2;
+```
+
+The only descendant in this simulator vocabulary is the concept itself. It
+appears in 527 condition records for 304 distinct people; all of those records
+have source value `K92.2` and source concept `35208414`. These are source record
+counts, not generated cohort counts. This name-based search and the resulting
+single-concept set are specific to the simulated database, not a complete
+GI-bleed phenotype for other databases.
+
+### Recorded GI-bleed diagnosis starts
+
+The candidate uses concept `192671` in `condition_occurrence`. It requests all
+qualifying starts and sets cohort exit to the start date. It does not impose
+an NSAID-relative window or restrict the cohort to NSAID initiators.
+
+```{r}
+#| label: gi-bleed-phenotype
+#| dev: ragg_png
+#| eval: false
+gi_bleed_concepts <- Capr::cs(
+  192671L,
+  name = "Simulated gastrointestinal hemorrhage"
+)
+
+gi_bleed_cohort <- Capr::cohort(
+  entry = Capr::entry(
+    Capr::conditionOccurrence(
+      conceptSet = gi_bleed_concepts
+    ),
+    primaryCriteriaLimit = "All"
+  ),
+  exit = Capr::exit(
+    endStrategy = Capr::fixedExit(
+      index = "startDate",
+      offsetDays = 0L
+    )
+  ),
+  era = Capr::era(
+    eraDays = 0L
+  )
+)
+
+phenotype_graph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotype_graph,
+  node = "Recorded prior GI bleeding",
+  type = "capr",
+  definition = gi_bleed_cohort,
+  alias = "gi_bleed_starts"
+)
+```
+
+This example follows the preceding phenotype chunks and binds to the same
+cloned graph. It requires `Capr`, is not executed when rendering, and does not
+generate database cohort rows. The binding supplies dated recorded diagnoses;
+determining whether a diagnosis is *prior* requires a later comparison with the
+selected NSAID index date. The same event phenotype could inform a separately
+defined recorded outcome window. Before use, compare generated person-and-date
+pairs with source records, including repeated and same-day starts. Cohort
+generation may combine events, and the default entry definition requires
+observation at the event date.
 
 ## From clinical events to OMOP measurements
 
