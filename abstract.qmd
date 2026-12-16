@@ -21,24 +21,18 @@ execute:
 
 ## Background
 
-In observational research, directed acyclic graphs (DAGs) make causal
-assumptions explicit and guide the selection of adjustment variables. Using
-those variables in an OMOP study requires phenotypes that represent clinical
-constructs in the Common Data Model (CDM), even when healthcare records are
-incomplete or indirect. [CausalGraph] is an R package that connects causal
-graphs with candidate measurements to support observational study design.
+Adjustment variables selected from a causal directed acyclic graph (DAG) must
+be operationalized as phenotypes, but the graph and phenotype definitions can
+be documented separately. [CausalGraph] links these components within an R
+package for observational study design.
 
 ## Methods
 
-Analysts can use [CausalGraph] to build or import a DAG, designate exposures and
-outcomes, and mark variables as unobserved. The package visualizes the graph
-and identifies candidate adjustment sets, including backdoor and optimal sets.
-Graph nodes can be linked to OMOP concept identifiers and phenotype
-definitions, including [Capr] cohorts and ATLAS JSON, with alternative
-definitions registered for the same node. [CausalGraph] also supports graph
-validation, export and import of graph bundles, and generation of bound
-cohorts in an OMOP database when the necessary definitions and infrastructure
-are available.
+[CausalGraph] supports DAG construction, adjustment-set queries and phenotype
+binding. Nodes can be linked to OMOP concepts and to alternative phenotype
+definitions, including [Capr] cohorts and ATLAS JSON. Graph bundles can be
+exported and imported, and bound cohorts generated when the required
+definitions and infrastructure are available.
 
 We illustrate these features using a simulated drug safety question: among
 adults initiating a non-steroidal anti-inflammatory drug (NSAID) for
@@ -74,12 +68,11 @@ study-specific selection and comparison.
 
 ## Conclusions
 
-[CausalGraph] provides a way to carry documented causal assumptions through
-phenotype selection and cohort generation. The DAG, measurements and adjustment
-sets still require scientific review; the package does not establish their
-correctness. Future work will assess the candidate phenotypes and explore an
-analysis using [CausalGraph] with [CohortMethod]. No treatment effect has yet
-been estimated.
+[CausalGraph] connects causal assumptions, adjustment-set selection and
+phenotype definitions in an OMOP workflow. The DAG, measurements and adjustment
+sets still require scientific review. Future work will assess the candidate
+phenotypes and explore an analysis with [CohortMethod]; no treatment effect has
+yet been estimated.
 
 ## Illustrative code and DAG
 
