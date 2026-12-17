@@ -46,10 +46,13 @@ diclofenac, naproxen or ibuprofen (pooled). The outcome was a true gastrointesti
 (GI) bleed on days 1–365 after initiation, with death before a qualifying
 bleed treated as a competing event. We queried adjustment sets in a simplified
 clinical DAG and used [omopsim] through [omopsimR] to generate a 10,000-person
-general-practice OMOP database. In a second DAG based on the simulator's
-data-generating process, we queried baseline adjustment sets with access to
-simulator variables and again using only variables directly represented in
-OMOP records.
+general-practice OMOP database. We illustrated bindings of candidate [Capr]
+cohorts for recorded celecoxib and pooled non-selective NSAID starts to the
+treatment-choice node, and dated peptic ulcer diagnoses to the prior-ulcer
+node. These event cohorts require additional timing and eligibility criteria
+for the study. In a second DAG based on the simulator's data-generating
+process, we queried baseline adjustment sets with access to simulator variables
+and again using only variables directly represented in OMOP records.
 
 ## Results
 
@@ -61,10 +64,9 @@ DAG, we found a baseline backdoor set when exact simulator variables were
 available. With OMOP records alone, an unmeasured common cause of treatment
 choice and bleeding left a backdoor path open.
 
-We used [Capr] to define dated phenotypes for NSAID and proton pump inhibitor
-starts and for diagnoses of peptic ulcer disease and GI bleeding. We
-illustrated how to link these definitions to graph nodes. The definitions
-use simulator-specific concept sets and have not been clinically validated.
+We also defined candidate dated phenotypes for proton pump inhibitor starts and
+GI bleed diagnoses. The definitions use simulator-specific concept sets and have
+not been clinically validated.
 
 ## Conclusions
 
@@ -80,8 +82,8 @@ did not estimate a treatment effect.
 
 The example below constructs the simplified clinical graph. The exposure is
 the clinical initiation choice, not a dispensing record, and the outcome is
-a true bleed, not a diagnosis code. For this illustration, recorded histories
-and active exposures are assumed to represent the relevant clinical variables.
+a true bleed, not a diagnosis code. We treat active NSAID exposure as
+unobserved; active PPI and recorded histories are observed.
 
 ```{r}
 #| label: build-graph
@@ -124,32 +126,39 @@ graph <- CausalGraph::emptyCausalGraph(
   ) |>
   CausalGraph::setOutcome(
     node = "GI bleed within 365 days"
+  ) |>
+  CausalGraph::setUnobserved(
+    node = "Active NSAID"
   )
 ```
 
 ```{r}
 #| label: fig-nsaid-dag
-#| fig-cap: "Simplified clinical DAG for NSAID initiation and gastrointestinal bleeding. Active exposures are follow-up trajectories."
+#| fig-cap: "Simplified clinical DAG for NSAID initiation and gastrointestinal bleeding. Active NSAID is marked unobserved; active PPI is observed. Both are follow-up trajectories."
 #| fig-width: 11
 #| fig-height: 4
 #| out-width: 100%
 #| dev: ragg_png
-CausalGraph::plotCausalGraph(causalGraph = graph) +
-	ggplot2::scale_x_continuous(expand = ggplot2::expansion(mult = 0.25))
+CausalGraph::plotCausalGraph(
+  causalGraph = graph
+) +
+  ggplot2::scale_x_continuous(
+    expand = ggplot2::expansion(
+      mult = 0.25
+    )
+  )
 ```
 
-To restrict the backdoor query to baseline candidates, we mark the two
-follow-up exposure trajectories as unavailable for adjustment in a copy of the
-graph. Their observed status in the displayed DAG remains unchanged.
+We query backdoor adjustment sets on the displayed graph. Active PPI remains
+available to the query, although it is a follow-up variable; the returned set
+must therefore be checked for suitability as a baseline adjustment set.
 
 ```{r}
 #| label: adjustment-query
 #| dev: ragg_png
-baselineGraph <- graph$clone(deep = TRUE) |>
-	CausalGraph::setUnobserved(node = c("Active NSAID", "Active PPI"))
 adjustment <- CausalGraph::getAdjustmentSets(
-	causalGraph = baselineGraph,
-	type = "backdoor"
+  causalGraph = graph,
+  type = "backdoor"
 )
 adjustment[[1L]]$backdoor$nodes
 ```
