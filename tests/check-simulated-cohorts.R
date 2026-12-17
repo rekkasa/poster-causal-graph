@@ -551,6 +551,31 @@ build_comprehensive_fixture <- function() {
   add_death(con, 30L, base_date + 200L)
   add_standard_person(con, 31L, 1124300L)
   add_death(con, 31L, base_date + 400L)
+  add_standard_person(
+    con = con,
+    person_id = 32L,
+    drug_concept_id = 1118084L
+  )
+  add_drug(
+    con = con,
+    person_id = 32L,
+    drug_concept_id = 1124300L,
+    start_date = base_date + 30L,
+    end_date = base_date + 30L
+  )
+  add_drug(
+    con = con,
+    person_id = 32L,
+    drug_concept_id = 1124300L,
+    start_date = base_date + 400L,
+    end_date = base_date + 400L
+  )
+  add_condition(
+    con = con,
+    person_id = 32L,
+    concept_id = 192671L,
+    condition_date = base_date + 60L
+  )
 
   con
 }
@@ -609,7 +634,10 @@ expected_comprehensive_rows <- function() {
                  available_follow_up_end_date = base_date + 200L,
                  follow_up_status = "recorded_death_without_bleed"),
     expected_row(31L, 2L, "non_selective_nsaid", base_date,
-                 recorded_death_date = base_date + 400L)
+                 recorded_death_date = base_date + 400L),
+    expected_row(32L, 1L, "celecoxib", base_date,
+                 recorded_gi_bleed_date = base_date + 60L,
+                 follow_up_status = "recorded_gi_bleed")
   )
   expected <- dplyr::bind_rows(rows)
   expected <- expected[order(expected$person_id), , drop = FALSE]

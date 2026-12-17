@@ -439,22 +439,73 @@ The first candidate satisfying all these rules is selected across both arms.
 Thus, “new user” means new after a 365-day washout, not necessarily a
 first-ever user. A recorded diagnosis is a proxy for the clinical indication.
 
-The following Capr definitions describe the component drug-start events, not
-the complete new-user phenotypes. The required eligibility and cross-arm
-selection are implemented by `scripts/generate_simulated_cohorts.R` and
-materialized in `results.nsaid_follow_up`. The selection is not performed by
-the graph bindings.
+The following Capr definitions require prior recorded osteoarthritis and a
+365-day study-drug washout for both arms. They retain all qualifying starts
+because the remaining eligibility and
+cross-arm selection are implemented by `scripts/generate_simulated_cohorts.R`
+and materialized in `results.nsaid_follow_up`. The graph bindings do not
+perform that selection.
 
 ### Celecoxib exposure-start component
 
 The candidate uses the celecoxib ingredient and its descendants in
-`drug_exposure`. Like the PPI example, it requests all qualifying starts and
-sets cohort exit to the start date.
+`drug_exposure`, and requires an osteoarthritis record strictly before the
+start, including records outside the current observation period. It excludes
+study-drug exposures overlapping days −365 through −1 and requests all
+qualifying starts. Cohort exit is the start date.
 
 ```{r}
 #| label: celecoxib-phenotype
 #| dev: ragg_png
 #| eval: false
+osteoarthritis_concepts <- Capr::cs(
+  80180L,
+  name = "Osteoarthritis"
+)
+
+study_nsaid_concepts <- Capr::cs(
+  Capr::descendants(
+    1118084L,
+    1124300L,
+    1115008L,
+    1177480L
+  ),
+  name = "Study NSAIDs"
+)
+
+prior_oa_and_washout <- Capr::withAll(
+  Capr::atLeast(
+    x = 1L,
+    query = Capr::conditionOccurrence(
+      conceptSet = osteoarthritis_concepts
+    ),
+    aperture = Capr::duringInterval(
+      startWindow = Capr::eventStarts(
+        a = -Inf,
+        b = -1L
+      ),
+      ignoreObservationPeriod = TRUE
+    )
+  ),
+  Capr::exactly(
+    x = 0L,
+    query = Capr::drugExposure(
+      conceptSet = study_nsaid_concepts
+    ),
+    aperture = Capr::duringInterval(
+      startWindow = Capr::eventStarts(
+        a = -Inf,
+        b = -1L
+      ),
+      endWindow = Capr::eventEnds(
+        a = -365L,
+        b = Inf
+      ),
+      ignoreObservationPeriod = TRUE
+    )
+  )
+)
+
 celecoxib_concepts <- Capr::cs(
   Capr::descendants(
     1118084L
@@ -467,7 +518,9 @@ celecoxib_cohort <- Capr::cohort(
     Capr::drugExposure(
       conceptSet = celecoxib_concepts
     ),
-    primaryCriteriaLimit = "All"
+    primaryCriteriaLimit = "All",
+    additionalCriteria = prior_oa_and_washout,
+    qualifiedLimit = "All"
   ),
   exit = Capr::exit(
     endStrategy = Capr::fixedExit(
@@ -492,8 +545,9 @@ phenotype_graph <- CausalGraph::bindPhenotype(
 ### Non-selective NSAID exposure-start component
 
 The comparator candidate pools the diclofenac, naproxen, and ibuprofen
-ingredients and their descendants. It likewise requests all qualifying
-`drug_exposure` starts and sets cohort exit to the start date.
+ingredients and their descendants. It uses the same prior osteoarthritis and
+washout criteria, requests all qualifying `drug_exposure` starts and sets
+cohort exit to the start date.
 
 ```{r}
 #| label: non-selective-nsaid-phenotype
@@ -513,7 +567,9 @@ non_selective_nsaid_cohort <- Capr::cohort(
     Capr::drugExposure(
       conceptSet = non_selective_nsaid_concepts
     ),
-    primaryCriteriaLimit = "All"
+    primaryCriteriaLimit = "All",
+    additionalCriteria = prior_oa_and_washout,
+    qualifiedLimit = "All"
   ),
   exit = Capr::exit(
     endStrategy = Capr::fixedExit(
@@ -542,25 +598,33 @@ the choice node, not an automatic binary treatment assignment; only one
 binding is active at a time. Recorded dispensing starts are proxies for
 clinical initiation and do not establish ingestion.
 
-Neither Capr component alone implements the new-user phenotype. In
-particular, applying a first-event limit separately to each component would not
-select the first eligible start across both arms. Cohort generation may
-combine events, and the default entry definition requires observation at the
-event date.
+Neither Capr component alone implements the new-user phenotype: age,
+continuous observation, calendar and cross-arm selection remain to be
+applied. In particular, applying a first-event limit separately to each
+component would not select the first eligible start across both arms. Cohort
+generation may combine events, and the default entry definition requires
+observation at the event date. These Capr definitions have not yet been
+validated against generated person-and-date pairs.
 
 ### Materialized eligible treatment phenotypes
 
 Run `Rscript scripts/generate_simulated_cohorts.R` to generate the database
-and apply the complete selection above. The following query returns one row
-per eligible person, with `arm` identifying the phenotype and `index_date`
-its recorded start. It uses the script's results directly; it does not depend
-on executing the illustrative Capr components.
+and apply the complete selection above. Run it from the project root and use a
+new output directory: the script refuses to overwrite an existing output.
+The default database is `simulation-output/gp-pilot/omopsim.duckdb`. These
+queries retrieve the two disjoint cohorts from that database; they do not
+depend on executing the illustrative Capr components.
 
 ```sql
-SELECT person_id, arm, index_date
-FROM results.nsaid_follow_up
-WHERE arm IN ('celecoxib', 'non_selective_nsaid')
-ORDER BY person_id;
+SELECT subject_id, cohort_start_date, cohort_end_date
+FROM results.cohort
+WHERE cohort_definition_id = 1
+ORDER BY subject_id;
+
+SELECT subject_id, cohort_start_date, cohort_end_date
+FROM results.cohort
+WHERE cohort_definition_id = 2
+ORDER BY subject_id;
 ```
 
 `results.cohort` contains the same selected people and index dates, with
@@ -570,6 +634,25 @@ the end of available follow-up, not necessarily the index date. The
 unfiltered source counts above. Neither this query nor rendering the report
 regenerates the cohorts. The full recorded entry and follow-up rules are in
 [the detailed report](causal-graphs.html).
+
+### Follow-up and censoring
+
+The analysis follows the initial treatment choice: later switching, adding
+the other drug, or discontinuation does not end follow-up. The available
+cohort end is the earliest of index plus 365 days, the end of continuous
+observation, and recorded death. Observation ending early is loss of
+observation; day 365 is the administrative end. Death before a recorded
+qualifying bleed is a competing event, not ordinary loss-to-follow-up
+censoring.
+
+`results.nsaid_follow_up` records `observation_end_date`,
+`recorded_death_date`, `available_follow_up_end_date`,
+`recorded_gi_bleed_date`, and `follow_up_status`. A first recorded GI bleed
+on days 1–365 is an outcome if it occurs by the available follow-up end.
+Bleeding on the recorded death date takes precedence. For a first-event
+analysis, event-time contribution ends at the first qualifying bleed, even
+though the stored cohort end remains the end of available follow-up. These
+rules do not constitute an as-treated analysis or fit an outcome model.
 
 ### Finding peptic-ulcer concepts in the simulated database
 
