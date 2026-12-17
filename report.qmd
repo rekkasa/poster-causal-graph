@@ -415,7 +415,37 @@ total. These are source record counts, not generated cohort counts. This
 name-based search and the resulting concept sets are specific to the simulated
 database, not a complete review for other vocabularies.
 
-### Recorded celecoxib exposure starts
+### Recorded NSAID new-user phenotype
+
+The study phenotype consists of the first **eligible** recorded start across
+both treatment arms, not simply the first recorded dispensing. Eligibility
+requires:
+
+- Age at least 18, calculated as days since birth divided by 365.25.
+- A recorded osteoarthritis diagnosis with condition concept `80180` strictly
+  before the start. There is no diagnosis lookback limit, and the diagnosis
+  need not fall within the observation period. Osteoarthritis is not
+  osteoporosis.
+- Continuous observation on the index date and for the preceding 365 days;
+  overlapping or adjacent observation periods are combined.
+- No exposure to either study arm overlapping days −365 through −1, including
+  an exposure that started earlier and continued into that interval.
+- No starts in both arms on the same day. Multiple starts in the same arm on
+  that day count as one candidate.
+- An index date between the simulator calendar start and calendar end minus
+  365 days, inclusive.
+
+The first candidate satisfying all these rules is selected across both arms.
+Thus, “new user” means new after a 365-day washout, not necessarily a
+first-ever user. A recorded diagnosis is a proxy for the clinical indication.
+
+The following Capr definitions describe the component drug-start events, not
+the complete new-user phenotypes. The required eligibility and cross-arm
+selection are implemented by `scripts/generate_simulated_cohorts.R` and
+materialized in `results.nsaid_follow_up`. The selection is not performed by
+the graph bindings.
+
+### Celecoxib exposure-start component
 
 The candidate uses the celecoxib ingredient and its descendants in
 `drug_exposure`. Like the PPI example, it requests all qualifying starts and
@@ -459,7 +489,7 @@ phenotype_graph <- CausalGraph::bindPhenotype(
 )
 ```
 
-### Recorded non-selective NSAID exposure starts
+### Non-selective NSAID exposure-start component
 
 The comparator candidate pools the diclofenac, naproxen, and ibuprofen
 ingredients and their descendants. It likewise requests all qualifying
@@ -512,16 +542,34 @@ the choice node, not an automatic binary treatment assignment; only one
 binding is active at a time. Recorded dispensing starts are proxies for
 clinical initiation and do not establish ingestion.
 
-Neither candidate alone implements the study's active-comparator new-user
-cohorts. A subsequent selection must require adult age, prior recorded OA,
-365 days of prior observation, and no exposure to either arm overlapping
-the preceding 365 days; exclude dates with starts in both arms; and select
-the first eligible date per person within the study calendar. The full
-recorded entry and follow-up rules are in
-[the detailed report](causal-graphs.html). Before use, compare generated
-person-and-date pairs with source records, including repeated and same-day
-starts. Cohort generation may combine events, and the default entry
-definition requires observation at the event date.
+Neither Capr component alone implements the new-user phenotype. In
+particular, applying a first-event limit separately to each component would not
+select the first eligible start across both arms. Cohort generation may
+combine events, and the default entry definition requires observation at the
+event date.
+
+### Materialized eligible treatment phenotypes
+
+Run `Rscript scripts/generate_simulated_cohorts.R` to generate the database
+and apply the complete selection above. The following query returns one row
+per eligible person, with `arm` identifying the phenotype and `index_date`
+its recorded start. It uses the script's results directly; it does not depend
+on executing the illustrative Capr components.
+
+```sql
+SELECT person_id, arm, index_date
+FROM results.nsaid_follow_up
+WHERE arm IN ('celecoxib', 'non_selective_nsaid')
+ORDER BY person_id;
+```
+
+`results.cohort` contains the same selected people and index dates, with
+cohort definition ID 1 for celecoxib and 2 for the comparator. Its end date is
+the end of available follow-up, not necessarily the index date. The
+`cohort_summary.csv` counts summarize these selected cohorts, unlike the
+unfiltered source counts above. Neither this query nor rendering the report
+regenerates the cohorts. The full recorded entry and follow-up rules are in
+[the detailed report](causal-graphs.html).
 
 ### Finding peptic-ulcer concepts in the simulated database
 
