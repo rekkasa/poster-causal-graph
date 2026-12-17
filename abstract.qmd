@@ -21,15 +21,9 @@ execute:
 
 ## Background
 
-In observational studies, the factors that guide treatment decisions can also
-affect the outcome. A causal directed acyclic graph (DAG) makes these
-assumptions explicit and helps investigators decide which variables to adjust
-for. In studies using the Observational Medical Outcomes Partnership (OMOP)
-Common Data Model, investigators must also specify which records, codes and
-time windows will represent those variables. For example, a history of peptic
-ulcer disease may influence both the choice of anti-inflammatory drug and the
-risk of gastrointestinal bleeding. A phenotype based on prior diagnoses can
-capture documented ulcers but will miss those that were never recorded.
+Causal directed acyclic graphs (DAGs) guide the choice of adjustment variables
+in observational studies. Implementing an adjustment set in the OMOP CDM
+requires defining how each variable will be measured.
 
 When DAGs and phenotype definitions are maintained separately, it can be hard
 to tell which records are used to measure a variable, which variables lack a
