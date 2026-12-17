@@ -44,7 +44,7 @@ summarizes age-dependent risks over follow-up.
 ```{r}
 #| label: clinical-graph
 #| dev: ragg_png
-causal_graph <- CausalGraph::emptyCausalGraph(
+causalGraph <- CausalGraph::emptyCausalGraph(
   name = "Simplified clinical NSAID GI-bleed DAG",
   description = "Clinical initiation and true bleeding with competing death."
 ) |>
@@ -102,9 +102,9 @@ causal_graph <- CausalGraph::emptyCausalGraph(
 #| label: clinical-graph-checks
 #| dev: ragg_png
 #| include: false
-clinical_edges <- causal_graph$edges()
-clinical_roles <- causal_graph$roles()
-baseline_query <- causal_graph$clone(
+clinicalEdges <- causalGraph$edges()
+clinicalRoles <- causalGraph$roles()
+baselineQuery <- causalGraph$clone(
   deep = TRUE
 ) |>
   CausalGraph::setUnobserved(
@@ -113,25 +113,25 @@ baseline_query <- causal_graph$clone(
       "Recorded active PPI exposure"
     )
   )
-clinical_adjustment <- CausalGraph::getAdjustmentSets(
-  causalGraph = baseline_query,
+clinicalAdjustment <- CausalGraph::getAdjustmentSets(
+  causalGraph = baselineQuery,
   type = "backdoor"
 )
 stopifnot(
   caugi::is_dag(
-    cg = causal_graph$caugiGraph(),
+    cg = causalGraph$caugiGraph(),
     force_check = TRUE
   ),
   identical(
-    clinical_roles$node[clinical_roles$role == "exposure"],
+    clinicalRoles$node[clinicalRoles$role == "exposure"],
     "NSAID initiation choice"
   ),
   identical(
-    clinical_roles$node[clinical_roles$role == "outcome"],
+    clinicalRoles$node[clinicalRoles$role == "outcome"],
     "GI bleed within 365 days"
   ),
   !any(
-    clinical_roles$role == "unobserved"
+    clinicalRoles$role == "unobserved"
   ),
   all(
     c(
@@ -139,29 +139,29 @@ stopifnot(
       "Recorded prior GI bleeding",
       "Recorded active NSAID exposure",
       "Recorded active PPI exposure"
-    ) %in% causal_graph$constructs()$name
+    ) %in% causalGraph$constructs()$name
   ),
   any(
-    clinical_edges$cause == "NSAID initiation choice" &
-      clinical_edges$effect == "Recorded active NSAID exposure"
+    clinicalEdges$cause == "NSAID initiation choice" &
+      clinicalEdges$effect == "Recorded active NSAID exposure"
   ),
   any(
-    clinical_edges$cause == "Recorded active NSAID exposure" &
-      clinical_edges$effect == "GI bleed within 365 days"
+    clinicalEdges$cause == "Recorded active NSAID exposure" &
+      clinicalEdges$effect == "GI bleed within 365 days"
   ),
   !any(
-    clinical_edges$cause == "NSAID initiation choice" &
-      clinical_edges$effect == "Recorded active PPI exposure"
+    clinicalEdges$cause == "NSAID initiation choice" &
+      clinicalEdges$effect == "Recorded active PPI exposure"
   ),
   setequal(
-    x = clinical_adjustment[[1L]]$backdoor$nodes,
+    x = clinicalAdjustment[[1L]]$backdoor$nodes,
     y = c(
       "Age at initiation",
       "Recorded prior peptic ulcer disease"
     )
   ),
-  !("Unmeasured health and care factors" %in% causal_graph$constructs()$name),
-  !("First follow-up event" %in% causal_graph$constructs()$name)
+  !("Unmeasured health and care factors" %in% causalGraph$constructs()$name),
+  !("First follow-up event" %in% causalGraph$constructs()$name)
 )
 ```
 
@@ -176,7 +176,7 @@ stopifnot(
 #|   represented by observed records; the clinical endpoints are not
 #|   necessarily observed exactly in OMOP.
 CausalGraph::plotCausalGraph(
-  causalGraph = causal_graph
+  causalGraph = causalGraph
 ) +
   ggplot2::scale_x_continuous(
     expand = ggplot2::expansion(
@@ -198,11 +198,11 @@ The optimal adjustment strategy can be queried on the displayed graph:
 ```{r}
 #| label: clinical-optimal-adjustment
 #| dev: ragg_png
-clinical_optimal <- CausalGraph::getAdjustmentSets(
-  causalGraph = causal_graph,
+clinicalOptimal <- CausalGraph::getAdjustmentSets(
+  causalGraph = causalGraph,
   type = "optimal"
 )
-clinical_optimal
+clinicalOptimal
 ```
 
 For this graph, the optimal set includes recorded active PPI exposure as well
@@ -219,11 +219,11 @@ recompute a constrained optimum.
 ```{r}
 #| label: baseline-optimal-adjustment
 #| dev: ragg_png
-baseline_optimal <- CausalGraph::getAdjustmentSets(
-  causalGraph = baseline_query,
+baselineOptimal <- CausalGraph::getAdjustmentSets(
+  causalGraph = baselineQuery,
   type = "optimal"
 )
-baseline_optimal
+baselineOptimal
 ```
 
 Under the assumptions in this simplified graph, **age at initiation and
@@ -316,7 +316,7 @@ an NSAID-relative window or restrict the cohort to NSAID initiators.
 #| label: ppi-phenotype
 #| dev: ragg_png
 #| eval: false
-ppi_concepts <- Capr::cs(
+ppiConcepts <- Capr::cs(
   Capr::descendants(
     923645L,
     948078L
@@ -324,10 +324,10 @@ ppi_concepts <- Capr::cs(
   name = "PPI: omeprazole and pantoprazole"
 )
 
-ppi_cohort <- Capr::cohort(
+ppiCohort <- Capr::cohort(
   entry = Capr::entry(
     Capr::drugExposure(
-      conceptSet = ppi_concepts
+      conceptSet = ppiConcepts
     ),
     primaryCriteriaLimit = "All"
   ),
@@ -342,15 +342,15 @@ ppi_cohort <- Capr::cohort(
   )
 )
 
-phenotype_graph <- causal_graph$clone(
+phenotypeGraph <- causalGraph$clone(
   deep = TRUE
 )
-phenotype_graph <- CausalGraph::bindPhenotype(
-  causalGraph = phenotype_graph,
+phenotypeGraph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotypeGraph,
   node = "Recorded active PPI exposure",
   type = "capr",
-  definition = ppi_cohort,
-  alias = "ppi_starts"
+  definition = ppiCohort,
+  alias = "ppiStarts"
 )
 ```
 
@@ -458,12 +458,12 @@ qualifying starts. Cohort exit is the start date.
 #| label: celecoxib-phenotype
 #| dev: ragg_png
 #| eval: false
-osteoarthritis_concepts <- Capr::cs(
+osteoarthritisConcepts <- Capr::cs(
   80180L,
   name = "Osteoarthritis"
 )
 
-study_nsaid_concepts <- Capr::cs(
+studyNsaidConcepts <- Capr::cs(
   Capr::descendants(
     1118084L,
     1124300L,
@@ -473,11 +473,11 @@ study_nsaid_concepts <- Capr::cs(
   name = "Study NSAIDs"
 )
 
-prior_oa_and_washout <- Capr::withAll(
+priorOaAndWashout <- Capr::withAll(
   Capr::atLeast(
     x = 1L,
     query = Capr::conditionOccurrence(
-      conceptSet = osteoarthritis_concepts
+      conceptSet = osteoarthritisConcepts
     ),
     aperture = Capr::duringInterval(
       startWindow = Capr::eventStarts(
@@ -490,7 +490,7 @@ prior_oa_and_washout <- Capr::withAll(
   Capr::exactly(
     x = 0L,
     query = Capr::drugExposure(
-      conceptSet = study_nsaid_concepts
+      conceptSet = studyNsaidConcepts
     ),
     aperture = Capr::duringInterval(
       startWindow = Capr::eventStarts(
@@ -506,20 +506,20 @@ prior_oa_and_washout <- Capr::withAll(
   )
 )
 
-celecoxib_concepts <- Capr::cs(
+celecoxibConcepts <- Capr::cs(
   Capr::descendants(
     1118084L
   ),
   name = "Celecoxib"
 )
 
-celecoxib_cohort <- Capr::cohort(
+celecoxibCohort <- Capr::cohort(
   entry = Capr::entry(
     Capr::drugExposure(
-      conceptSet = celecoxib_concepts
+      conceptSet = celecoxibConcepts
     ),
     primaryCriteriaLimit = "All",
-    additionalCriteria = prior_oa_and_washout,
+    additionalCriteria = priorOaAndWashout,
     qualifiedLimit = "All"
   ),
   exit = Capr::exit(
@@ -533,12 +533,12 @@ celecoxib_cohort <- Capr::cohort(
   )
 )
 
-phenotype_graph <- CausalGraph::bindPhenotype(
-  causalGraph = phenotype_graph,
+phenotypeGraph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotypeGraph,
   node = "NSAID initiation choice",
   type = "capr",
-  definition = celecoxib_cohort,
-  alias = "celecoxib_starts"
+  definition = celecoxibCohort,
+  alias = "celecoxibStarts"
 )
 ```
 
@@ -553,7 +553,7 @@ cohort exit to the start date.
 #| label: non-selective-nsaid-phenotype
 #| dev: ragg_png
 #| eval: false
-non_selective_nsaid_concepts <- Capr::cs(
+nonSelectiveNsaidConcepts <- Capr::cs(
   Capr::descendants(
     1124300L,
     1115008L,
@@ -562,13 +562,13 @@ non_selective_nsaid_concepts <- Capr::cs(
   name = "Diclofenac, naproxen and ibuprofen"
 )
 
-non_selective_nsaid_cohort <- Capr::cohort(
+nonSelectiveNsaidCohort <- Capr::cohort(
   entry = Capr::entry(
     Capr::drugExposure(
-      conceptSet = non_selective_nsaid_concepts
+      conceptSet = nonSelectiveNsaidConcepts
     ),
     primaryCriteriaLimit = "All",
-    additionalCriteria = prior_oa_and_washout,
+    additionalCriteria = priorOaAndWashout,
     qualifiedLimit = "All"
   ),
   exit = Capr::exit(
@@ -582,12 +582,12 @@ non_selective_nsaid_cohort <- Capr::cohort(
   )
 )
 
-phenotype_graph <- CausalGraph::bindPhenotype(
-  causalGraph = phenotype_graph,
+phenotypeGraph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotypeGraph,
   node = "NSAID initiation choice",
   type = "capr",
-  definition = non_selective_nsaid_cohort,
-  alias = "non_selective_nsaid_starts"
+  definition = nonSelectiveNsaidCohort,
+  alias = "nonSelectiveNsaidStarts"
 )
 ```
 
@@ -705,15 +705,15 @@ an NSAID-relative window or restrict the cohort to NSAID initiators.
 #| label: peptic-ulcer-phenotype
 #| dev: ragg_png
 #| eval: false
-ulcer_concepts <- Capr::cs(
+ulcerConcepts <- Capr::cs(
   4027663L,
   name = "Simulated peptic ulcer"
 )
 
-ulcer_cohort <- Capr::cohort(
+ulcerCohort <- Capr::cohort(
   entry = Capr::entry(
     Capr::conditionOccurrence(
-      conceptSet = ulcer_concepts
+      conceptSet = ulcerConcepts
     ),
     primaryCriteriaLimit = "All"
   ),
@@ -728,12 +728,12 @@ ulcer_cohort <- Capr::cohort(
   )
 )
 
-phenotype_graph <- CausalGraph::bindPhenotype(
-  causalGraph = phenotype_graph,
+phenotypeGraph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotypeGraph,
   node = "Recorded prior peptic ulcer disease",
   type = "capr",
-  definition = ulcer_cohort,
-  alias = "ulcer_starts"
+  definition = ulcerCohort,
+  alias = "ulcerStarts"
 )
 ```
 
@@ -798,15 +798,15 @@ an NSAID-relative window or restrict the cohort to NSAID initiators.
 #| label: gi-bleed-phenotype
 #| dev: ragg_png
 #| eval: false
-gi_bleed_concepts <- Capr::cs(
+giBleedConcepts <- Capr::cs(
   192671L,
   name = "Simulated gastrointestinal hemorrhage"
 )
 
-gi_bleed_cohort <- Capr::cohort(
+giBleedCohort <- Capr::cohort(
   entry = Capr::entry(
     Capr::conditionOccurrence(
-      conceptSet = gi_bleed_concepts
+      conceptSet = giBleedConcepts
     ),
     primaryCriteriaLimit = "All"
   ),
@@ -821,12 +821,12 @@ gi_bleed_cohort <- Capr::cohort(
   )
 )
 
-phenotype_graph <- CausalGraph::bindPhenotype(
-  causalGraph = phenotype_graph,
+phenotypeGraph <- CausalGraph::bindPhenotype(
+  causalGraph = phenotypeGraph,
   node = "Recorded prior GI bleeding",
   type = "capr",
-  definition = gi_bleed_cohort,
-  alias = "gi_bleed_starts"
+  definition = giBleedCohort,
+  alias = "giBleedStarts"
 )
 ```
 
