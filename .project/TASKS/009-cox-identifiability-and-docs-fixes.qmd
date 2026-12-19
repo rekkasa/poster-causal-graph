@@ -1,0 +1,813 @@
+---
+title: "Code implementation plan: harden Cox identifiability checks and align entry docs"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Fix both findings from [`review.md`](../../review.md): (1) reject unidentifiable
+or risk-set-separated Cox fits before returning estimates in
+`R/nsaid_outcome_models.R` and add regression and profile-likelihood cutoff
+checks in `tests/check-nsaid-outcome-models.R`, and (2) update the entry
+documentation in `README.md`, `.project/overview.qmd`, and `abstract.qmd` so
+the project scope reflects the fitted Cox workflow and provides a concise
+two-command recipe for reproducing the 50,000-person reference analysis.
+
+The validation architecture layers exact pure-R Breslow risk-set information
+checks, an independent `survival::coxph(..., ties = "breslow")` finite-MLE
+reference check, and independent Breslow profile-likelihood CI endpoint
+verification around the existing `CohortMethod` / `Cyclops` fitting path. All
+changes stay within R 4.6.1 and the project's already-pinned `renv` library,
+adding no new package dependencies.
+
+## Assumptions
+
+- **No new package dependencies:** Exact separation and identifiability checks
+  use base R and the already-pinned `survival` 3.8.6 package (previously used
+  only in tests, now also called from `R/nsaid_outcome_models.R`). Do not add
+  LP solvers or modify `renv.lock`.
+- **Backward-compatible internal entry points:** Existing callers and unit
+  checks call `resolve_nsaid_cox_covariates(study)` expecting an `integer(2)`
+  named `c("age", "prior_ulcer")`, and call
+  `summarize_nsaid_cox_fit(model, label, expected_covariate_ids, arm_summary)`
+  with four positional/named arguments. Keep both signatures backward
+  compatible (adding only an optional `reference = NULL` fifth argument to
+  `summarize_nsaid_cox_fit()`).
+- **Numerical tolerances calibrated to pinned `CohortMethod` 6.0.3 / `Cyclops`
+  3.7.1:**
+  - `survival::coxph` reference fits use `ties = "breslow"` with
+    `survival::coxph.control(eps = 1e-09, toler.chol = .Machine$double.eps^0.75, iter.max = 50L)`
+    (avoiding `coxph.control`'s `toler.chol < eps` warning while staying far
+    tighter than Cyclops's `tolerance = 2e-07`).
+  - Pre-fit risk-set information at $\beta = 0$ on standardized covariates
+    requires $\lambda_{\min}(I(0)) > 10^{-8}$ and
+    $\lambda_{\min}(I(0)) / \lambda_{\max}(I(0)) > 10^{-8}$.
+  - Post-fit observed Breslow Fisher information on standardized covariates
+    requires $\lambda_{\min}(I(\hat{\beta})) > 10^{-6}$ and
+    $\lambda_{\min}(I(\hat{\beta})) / \lambda_{\max}(I(\hat{\beta})) > 10^{-6}$,
+    with stationarity
+    $\max_k |U_k(\hat{\beta})| \le 10^{-4} \cdot \max(1, n_{\text{events}})$
+    for the `survival::coxph` reference and
+    $\le 10^{-3} \cdot \max(1, n_{\text{events}})$ at Cyclops's rescaled
+    estimate.
+  - Treatment 95% profile-likelihood CI endpoints (`log_lb`, `log_ub`) must
+    satisfy
+    $|\,(\ell(\hat{\beta}) - \ell_p(\beta_1^*)) - \tfrac{1}{2}\chi^2_{1, 0.95}\,| \le 5 \times 10^{-3}$.
+    Empirical verification on the 50,000-person reference database (max
+    residual `0.00139`) and the 128-person tied-event fixture (max residual
+    `0.00156`) confirms `5e-3` gives >3× headroom above Cyclops's internal
+    profile-search precision while rejecting corrupted bounds.
+- **Covariate scaling mapping:** Pinned `FeatureExtraction::tidyCovariateData()`
+  (invoked by `CohortMethod:::filterAndTidyCovariates()`) normalizes every
+  non-empty covariate by dividing by `max(covariateValue)`. Because all ages
+  are strictly positive and all emitted ulcer values equal `1`, Cyclops's
+  normalized coefficients map to standardized `X_std = (treatment, (age - mean)/sd, prior_ulcer)`
+  via `c(treatment = coef[treat], age = coef[age] * (age_sd / age_max), prior_ulcer = coef[ulcer])`.
+- **Scope boundaries:**
+  - The local `CausalGraph` installed-library provenance issue noted under
+    `Verification and environment` in `review.md` is an environment state note,
+    not a code defect; `R/define_causal_graphs.R` and `renv.lock` are out of
+    scope.
+  - `.project/overview.qmd` updates focus on correcting the project scope,
+    adding a concise workflow summary step and the non-executed two-command
+    50,000-person recipe, and keeping the document renderable without
+    `omopsimR` or the gitignored database. A full symbol-inventory expansion
+    for Tasks 004–008 is deferred so the diff stays focused on the review
+    finding.
+  - `abstract.qmd` preserves all existing methods, numbers, DAG figures, and
+    Capr snippets, updating only the reproduction block around lines 333–342
+    to include the database-generation step before the fit command.
+
+## Language and Stack
+
+- **Language:** R 4.6.1 with the project `renv` library; Quarto for `.qmd`
+  documentation (`README.md` is plain GFM).
+- **Key packages:** Pinned `CohortMethod` 6.0.3, `Cyclops` 3.7.1,
+  `FeatureExtraction` 3.15.0, `Andromeda`, `dplyr`, `survival` 3.8.6, `DBI`,
+  and `duckdb`. No new packages.
+- **Style conventions:** Sourceable files with no top-level side effects,
+  `snake_case` naming, internal helpers prefixed with `.`, explicit `pkg::fn()`
+  qualification, native pipe `|>`, contextual `.nsaid_outcome_abort()`
+  (`stop(sprintf(...), call. = FALSE)`), and standalone `Rscript` test checks.
+
+## File Layout
+
+```text
+ohdsi-causal-graph-poster/
+├── R/
+│   └── nsaid_outcome_models.R          (modify)
+├── tests/
+│   └── check-nsaid-outcome-models.R    (modify)
+├── README.md                           (modify)
+├── abstract.qmd                        (modify)
+└── .project/
+    └── overview.qmd                    (modify)
+```
+
+`scripts/fit-nsaid-outcome-models.R` requires no changes because it delegates
+directly to `fit_nsaid_outcome_models()`.
+
+## Module Specs
+
+### `R/nsaid_outcome_models.R` — Modify
+
+**Responsibility:** Validate event-risk-set identifiability and finite-MLE
+existence for the unpenalized adjusted and crude Breslow Cox models, fit both
+via `CohortMethod`, and verify Cyclops estimates, log-likelihoods, and 95%
+profile-likelihood confidence intervals against independent Breslow checks
+before returning any estimates.
+
+#### Existing callable functions (modified behavior, compatible signatures)
+
+##### `resolve_nsaid_cox_covariates(study)`
+
+- **Purpose:** Validate the study payload, covariate alignment, overall design
+  rank, and event-risk-set information at $\beta = 0$, returning the two
+  planned integer covariate IDs.
+- **Args:**
+  - `study` (`list`): Task 006 callback payload (`cohort_method_data`,
+    `population`, `covariate_map`, `arm_summary`, `zero_days_at_risk`).
+- **Returns:** `integer(2)` named `c("age", "prior_ulcer")`.
+- **Errors:** All existing errors plus an actionable error when the adjusted or
+  crude covariates lack positive-definite information inside the event risk
+  sets (naming the deficient term(s)).
+- **Pseudocode:**
+  ```text
+  1. Call design <- .extract_nsaid_cox_design(study).
+  2. Return design$planned_ids.
+  ```
+
+##### `summarize_nsaid_cox_fit(model, label, expected_covariate_ids, arm_summary, reference = NULL)`
+
+- **Purpose:** Validate a fitted `CohortMethod` `OutcomeModel` (status, terms,
+  counts, log-likelihood, nuisance main-effect bounds, treatment estimate/CI,
+  and—when `reference` is provided—agreement with the finite Breslow reference
+  and profile-likelihood CI cutoff) and return one formatted estimate row.
+- **Args:**
+  - `model` (`OutcomeModel` list from `CohortMethod::fitOutcomeModel()`).
+  - `label` (`character(1)`): `"Adjusted"` or `"Crude"`.
+  - `expected_covariate_ids` (`integer`): length 2 for `"Adjusted"`, length 0
+    for `"Crude"`.
+  - `arm_summary` (`data.frame`): Task 006 two-row arm summary.
+  - `reference` (`list` or `NULL`, default `NULL`): validated reference object
+    from `.fit_breslow_cox_reference()` (augmented with `planned_ids`,
+    `age_sd`, and `age_max` for `"Adjusted"`).
+- **Returns:** One-row `data.frame` with columns `model` (`character`),
+  `hazard_ratio`, `ci_95_lower`, `ci_95_upper` (`double`), `celecoxib_n`,
+  `celecoxib_events`, `comparator_n`, `comparator_events` (`integer`).
+- **Errors:** All existing errors, plus:
+  - Non-finite or missing `model$outcomeModelLogLikelihood`.
+  - For `"Adjusted"` when `!is.null(model$outcomeModelmainEffectEstimates)`:
+    missing expected `covariateId`, non-finite `logRr`/`logLb95`/`logUb95`,
+    unordered `logLb95 < logUb95` not bracketing `logRr`, or non-finite /
+    non-positive `seLogRr`. (Do not reference CohortMethod's misspelled
+    `coariateName` column.)
+  - When `!is.null(reference)`: any discrepancy or failure from
+    `.verify_nsaid_cox_fit_against_reference()`.
+- **Pseudocode (additions only):**
+  ```text
+  1. Keep all existing checks on label, expected_covariate_ids, arm_summary,
+     outcomeModelStatus, treatment_id, outcomeModelCoefficients,
+     populationCounts, outcomeCounts, stats::coef(model), stats::confint(model),
+     and exp() bounds.
+  2. Validate model$outcomeModelLogLikelihood is numeric(1) and finite; abort
+     otherwise.
+  3. If label == "Adjusted" and !is.null(model$outcomeModelmainEffectEstimates):
+     a. Require data.frame with columns covariateId, logRr, logLb95, logUb95,
+        seLogRr.
+     b. Match each expected_covariate_ids entry uniquely (no missing or
+        duplicate rows).
+     c. For each matched row, require finite logRr, logLb95, logUb95, seLogRr,
+        seLogRr > 0, logLb95 < logUb95, and logLb95 <= logRr <= logUb95; abort
+        naming the failing covariateId if violated.
+  4. If !is.null(reference):
+     Call .verify_nsaid_cox_fit_against_reference(
+       model = model, label = label,
+       expected_covariate_ids = expected_covariate_ids,
+       reference = reference, log_hr = log_hr, log_lb = log_lb, log_ub = log_ub
+     ).
+  5. Return the one-row estimate data.frame unchanged.
+  ```
+
+##### `fit_nsaid_outcome_models(study)`
+
+- **Purpose:** Validate risk-set identifiability and finite Breslow MLE
+  existence for both the adjusted and crude models, fit both models with
+  `CohortMethod::fitOutcomeModel()`, validate each fit against its reference
+  and profile-likelihood CI cutoff, and return the two-row report.
+- **Args:**
+  - `study` (`list`): Task 006 callback payload.
+- **Returns:** `list(estimates = data.frame(2 x 8), arm_summary = study$arm_summary)`.
+- **Errors:** Aborts before returning any estimates if either model fails
+  pre-fit risk-set checks, independent finite-MLE checks, Cyclops fitting, or
+  post-fit agreement / profile-CI verification.
+- **Pseudocode:**
+  ```text
+  1. design <- .extract_nsaid_cox_design(study)
+  2. expected_ids <- unname(design$planned_ids)
+  3. Build and validate both independent Breslow references before fitting
+     Cyclops so unidentifiable / separated datasets fail fast and
+     deterministically:
+     a. adjusted_reference <- .fit_breslow_cox_reference(
+          X = design$X_std, time = design$time, status = design$status,
+          label = "Adjusted"
+        )
+        Attach adjusted_reference$planned_ids <- design$planned_ids,
+        adjusted_reference$age_sd <- design$age_sd,
+        adjusted_reference$age_max <- design$age_max.
+     b. crude_reference <- .fit_breslow_cox_reference(
+          X = design$X_std[, "treatment", drop = FALSE],
+          time = design$time, status = design$status,
+          label = "Crude"
+        )
+  4. Fit adjusted_model via CohortMethod::fitOutcomeModel() using existing
+     make_args(use_covariates = TRUE, include_covariate_ids = expected_ids).
+  5. adjusted_estimate <- summarize_nsaid_cox_fit(
+       model = adjusted_model, label = "Adjusted",
+       expected_covariate_ids = expected_ids,
+       arm_summary = study$arm_summary, reference = adjusted_reference
+     )
+  6. Fit crude_model via CohortMethod::fitOutcomeModel() using existing
+     make_args(use_covariates = FALSE).
+  7. crude_estimate <- summarize_nsaid_cox_fit(
+       model = crude_model, label = "Crude",
+       expected_covariate_ids = integer(0),
+       arm_summary = study$arm_summary, reference = crude_reference
+     )
+  8. Bind adjusted_estimate and crude_estimate, clear rownames, and return
+     list(estimates = estimates, arm_summary = study$arm_summary).
+  ```
+
+#### Internal helpers (new, not exported)
+
+##### `.eval_breslow_cox(beta, X, time, status)`
+
+- **Purpose:** Evaluate the exact unpenalized Breslow Cox partial
+  log-likelihood, score vector, and observed Fisher information matrix in pure
+  base R.
+- **Args:**
+  - `beta` (`numeric(p)`): parameter vector.
+  - `X` (`numeric` matrix `n x p`): design matrix.
+  - `time` (`numeric(n)`): positive survival/censoring times.
+  - `status` (`integer(n)`): `0`/`1` event indicators.
+- **Returns:** `list(loglik = numeric(1), score = numeric(p), info = matrix(numeric, p, p))`.
+- **Errors:** Aborts if `beta`, `X`, `time`, or `status` have mismatched
+  dimensions or non-finite entries.
+- **Pseudocode:**
+  ```text
+  1. Order rows by time descending: ord <- order(time, decreasing = TRUE).
+     Reorder t_ord, s_ord, X_ord.
+  2. Compute eta <- as.numeric(X_ord %*% beta); eta_max <- max(eta);
+     w <- exp(eta - eta_max).
+  3. Group identical times using rle(t_ord) into contiguous [starts[g]:ends[g]]
+     slices so all subjects with time >= t_g enter the risk set simultaneously.
+  4. Initialize S0 = 0, S1 = numeric(p), S2 = matrix(0, p, p),
+     ll = 0, score = numeric(p), info = matrix(0, p, p).
+  5. For each time group g:
+     a. Update S0 += sum(w[idx]), S1 += crossprod(X_g, w[idx]),
+        S2 += crossprod(X_g, X_g * w[idx]).
+     b. Let ev_local <- which(s_ord[idx] == 1L); d <- length(ev_local).
+     c. If d > 0:
+        - mean_X <- S1 / S0
+        - ll += sum(eta[idx[ev_local]]) - d * (log(S0) + eta_max)
+        - score += colSums(X_g[ev_local, , drop = FALSE]) - d * mean_X
+        - info += d * ((S2 / S0) - tcrossprod(mean_X))
+  6. Symmetrize info <- 0.5 * (info + t(info)) and return list(loglik = ll,
+     score = score, info = info).
+  ```
+
+##### `.check_positive_definite_info(info, term_labels, context, min_eig = 1e-6, min_ratio = 1e-6)`
+
+- **Purpose:** Verify that an observed Fisher information matrix is finite,
+  strictly positive definite, and well-conditioned, naming the weakly
+  identified term(s) on failure.
+- **Args:**
+  - `info` (`numeric` matrix `p x p`).
+  - `term_labels` (`character(p)`).
+  - `context` (`character(1)`).
+  - `min_eig` (`numeric(1)`, default `1e-6`).
+  - `min_ratio` (`numeric(1)`, default `1e-6`).
+- **Returns:** Invisibly `numeric(p)` eigenvalues.
+- **Errors:** Aborts with `context`, minimum/maximum eigenvalues, and the
+  dominant term label(s) from the smallest-eigenvalue eigenvector (`abs(v) >=
+  0.3 * max(abs(v))`) if any entry is non-finite, `min(eigs) <= min_eig`, or
+  `min(eigs) / max(eigs) <= min_ratio`.
+
+##### `.extract_nsaid_cox_design(study)`
+
+- **Purpose:** Perform all existing pre-fit checks from
+  `resolve_nsaid_cox_covariates()` plus event-risk-set information checks at
+  $\beta = 0$, returning the aligned standardized design bundle.
+- **Args:** `study` (`list`).
+- **Returns:** Named list (`planned_ids`, `time`, `status`, `X_std`,
+  `age_mean`, `age_sd`, `age_max`, `n_events`).
+- **Errors:** All existing pre-fit errors plus risk-set rank-deficiency errors
+  from `.check_positive_definite_info()` at $\beta = 0$ (`min_eig = 1e-8`,
+  `min_ratio = 1e-8`) for both the 3-column adjusted matrix and the 1-column
+  treatment matrix.
+- **Pseudocode:**
+  ```text
+  1. Execute all existing checks currently in resolve_nsaid_cox_covariates(study)
+     (live handle, metadata, planned_ids, arm_summary, rowId/treatment/outcome/
+     survivalTime, sparse covariates, age & ulcer variation, events in both
+     ulcer levels, overall design matrix qr rank).
+  2. Compute age_mean <- mean(ages), age_sd <- stats::sd(ages),
+     age_max <- max(ages).
+  3. Build X_std <- cbind(
+       treatment = as.numeric(treatment),
+       age = (ages - age_mean) / age_sd,
+       prior_ulcer = as.numeric(ulcer)
+     ) with colnames c("treatment", "age", "prior_ulcer").
+  4. Evaluate info0_adj <- .eval_breslow_cox(numeric(3L), X_std,
+       as.numeric(survival_time), as.integer(outcome_count))$info.
+     Call .check_positive_definite_info(
+       info0_adj, colnames(X_std),
+       "Adjusted Cox model event risk-set information (beta = 0)",
+       min_eig = 1e-8, min_ratio = 1e-8
+     ).
+  5. Evaluate info0_crude <- .eval_breslow_cox(0, X_std[, 1L, drop = FALSE],
+       as.numeric(survival_time), as.integer(outcome_count))$info.
+     Call .check_positive_definite_info(
+       info0_crude, "treatment",
+       "Crude Cox model event risk-set information (beta = 0)",
+       min_eig = 1e-8, min_ratio = 1e-8
+     ).
+  6. Return list(planned_ids = planned_ids, time = as.numeric(survival_time),
+     status = as.integer(outcome_count), X_std = X_std, age_mean = age_mean,
+     age_sd = age_sd, age_max = age_max, n_events = sum(as.integer(outcome_count))).
+  ```
+
+##### `.fit_breslow_cox_reference(X, time, status, label, offset = NULL)`
+
+- **Purpose:** Fit an independent `survival::coxph(..., ties = "breslow")`
+  model (optionally with a fixed `offset`) and prove that a finite, stationary,
+  strictly positive-definite interior MLE exists.
+- **Args:**
+  - `X` (`numeric` matrix `n x p`, `p >= 1`, named columns).
+  - `time` (`numeric(n)`), `status` (`integer(n)`).
+  - `label` (`character(1)`).
+  - `offset` (`numeric(n)` or `NULL`, default `NULL`).
+- **Returns:** Named list `list(beta, loglik, score, info, X, time, status, n_events)`.
+- **Errors:** Aborts with an actionable message naming `label`, any flagged
+  covariate name(s), and the cause (risk-set separation / monotone likelihood /
+  non-convergence / singular information) if `survival::coxph` errors or emits
+  any warning, produces non-finite coefficients or variance matrix, fails
+  Breslow stationarity (`max(abs(score)) > 1e-4 * max(1, n_events)`), or fails
+  `.check_positive_definite_info(..., min_eig = 1e-6, min_ratio = 1e-6)`.
+- **Pseudocode:**
+  ```text
+  1. Build a data.frame with time, status, columns x_1..x_p from X, and
+     (if !is.null(offset)) offset_term = offset. Build the formula
+     Surv(time, status) ~ x_1 + ... + x_p [+ offset(offset_term)].
+  2. Run survival::coxph(formula, data = df, ties = "breslow",
+       control = survival::coxph.control(
+         eps = 1e-09, toler.chol = .Machine$double.eps^0.75, iter.max = 50L
+       ))
+     inside tryCatch + withCallingHandlers to capture errors and all warnings.
+  3. If an error or any warning was captured:
+     a. Inspect warnings for "before variable\\s+([0-9]+)" matches; map any
+        valid 1-based index k <= ncol(X) to colnames(X)[[k]].
+     b. Abort citing label, mapped term name(s) (if any), risk-set separation /
+        monotone likelihood / unidentifiable Cox fit, and the captured text.
+  4. Extract beta_ref <- stats::setNames(as.numeric(stats::coef(fit)), colnames(X)).
+     Require length(beta_ref) == ncol(X), all(is.finite(beta_ref)),
+     is.matrix(fit$var), identical(dim(fit$var), c(ncol(X), ncol(X))), and
+     all(is.finite(fit$var)).
+  5. Evaluate exact Breslow quantities:
+     - If is.null(offset):
+       ev <- .eval_breslow_cox(beta_ref, X, time, status)
+       score <- ev$score; info <- ev$info; loglik <- ev$loglik
+     - Else:
+       ev <- .eval_breslow_cox(c(1, beta_ref), cbind(offset, X), time, status)
+       score <- ev$score[-1L]; info <- ev$info[-1L, -1L, drop = FALSE];
+       loglik <- ev$loglik
+  6. Require is.finite(loglik) and
+     max(abs(score)) <= 1e-4 * max(1, sum(status)).
+  7. Call .check_positive_definite_info(
+       info, colnames(X),
+       sprintf("%s Cox model observed Fisher information", label),
+       min_eig = 1e-6, min_ratio = 1e-6
+     ).
+  8. Return list(beta = beta_ref, loglik = loglik, score = score, info = info,
+     X = X, time = time, status = status, n_events = sum(status)).
+  ```
+
+##### `.verify_nsaid_cox_profile_ci(reference, label, log_lb, log_ub, cutoff_tol = 5e-3)`
+
+- **Purpose:** Verify that both treatment 95% profile-likelihood CI bounds
+  satisfy the independent Breslow profile-likelihood drop
+  $\frac{1}{2}\chi^2_{1, 0.95}$ within `cutoff_tol`, with finite identifiable
+  nuisance estimates at each boundary for the adjusted model.
+- **Args:** `reference` (`list`), `label` (`character(1)`), `log_lb`
+  (`numeric(1)`), `log_ub` (`numeric(1)`), `cutoff_tol` (`numeric(1)`, default
+  `5e-3`).
+- **Returns:** Invisibly `numeric(2)` named `c("lower", "upper")` containing
+  the observed log-likelihood drops.
+- **Errors:** Aborts naming `label`, bound (`lower`/`upper`), bound value,
+  observed vs expected drop (`1.9207`), tolerance, or any constrained nuisance
+  identifiability failure.
+- **Pseudocode:**
+  ```text
+  1. target_drop <- 0.5 * stats::qchisq(0.95, df = 1)
+  2. For each (bound_name, beta1_star) in list(lower = log_lb, upper = log_ub):
+     a. If ncol(reference$X) == 1L:
+        profile_ll <- .eval_breslow_cox(
+          beta1_star, reference$X, reference$time, reference$status
+        )$loglik
+        Require is.finite(profile_ll).
+     b. Else:
+        nuisance_ref <- .fit_breslow_cox_reference(
+          X = reference$X[, -1L, drop = FALSE],
+          time = reference$time, status = reference$status,
+          label = sprintf("%s %s 95%% profile CI nuisance", label, bound_name),
+          offset = beta1_star * reference$X[, 1L]
+        )
+        profile_ll <- nuisance_ref$loglik
+     c. drop <- reference$loglik - profile_ll
+     d. Require is.finite(drop) and abs(drop - target_drop) <= cutoff_tol;
+        otherwise abort with bound_name, beta1_star, drop, target_drop,
+        cutoff_tol.
+  3. Return invisibly c(lower = drop_lower, upper = drop_upper).
+  ```
+
+##### `.verify_nsaid_cox_fit_against_reference(model, label, expected_covariate_ids, reference, log_hr, log_lb, log_ub)`
+
+- **Purpose:** Confirm Cyclops's fitted log-likelihood, coefficients, Breslow
+  stationarity/curvature, and 95% profile-likelihood CI endpoints agree with
+  the verified Breslow reference.
+- **Args:** `model` (`OutcomeModel`), `label` (`character(1)`),
+  `expected_covariate_ids` (`integer`), `reference` (`list`), `log_hr`
+  (`numeric(1)`), `log_lb` (`numeric(1)`), `log_ub` (`numeric(1)`).
+- **Returns:** Invisibly `TRUE`.
+- **Errors:** Aborts with diagnostic details if any agreement, stationarity,
+  information, or profile-CI check fails.
+- **Pseudocode:**
+  ```text
+  1. Check abs(model$outcomeModelLogLikelihood - reference$loglik) <=
+     1e-4 * max(1, abs(reference$loglik)).
+  2. Check abs(log_hr - reference$beta[["treatment"]]) <=
+     1e-4 * max(1, abs(reference$beta[["treatment"]])).
+  3. If label == "Adjusted":
+     a. Require reference$planned_ids (named age, prior_ulcer), positive finite
+        reference$age_sd and reference$age_max.
+     b. Map Cyclops coefficients to X_std scale:
+        beta_cm_std <- c(
+          treatment = log_hr,
+          age = unname(model$outcomeModelCoefficients[[as.character(reference$planned_ids[["age"]])]]) *
+            (reference$age_sd / reference$age_max),
+          prior_ulcer = unname(model$outcomeModelCoefficients[[as.character(reference$planned_ids[["prior_ulcer"]])]])
+        )
+     c. For each term in names(beta_cm_std), require
+        abs(beta_cm_std[[term]] - reference$beta[[term]]) <=
+        1e-3 * max(1, abs(reference$beta[[term]])).
+     d. Evaluate ev_cm <- .eval_breslow_cox(
+          beta_cm_std, reference$X, reference$time, reference$status
+        ).
+        Require max(abs(ev_cm$score)) <= 1e-3 * max(1, reference$n_events) and
+        call .check_positive_definite_info(
+          ev_cm$info, colnames(reference$X),
+          "Adjusted Cyclops fit observed Fisher information",
+          min_eig = 1e-6, min_ratio = 1e-6
+        ).
+  4. Call .verify_nsaid_cox_profile_ci(
+       reference = reference, label = label,
+       log_lb = log_lb, log_ub = log_ub, cutoff_tol = 5e-3
+     ).
+  5. Return invisibly TRUE.
+  ```
+
+**Data structures:**
+
+- `design` (internal list from `.extract_nsaid_cox_design()`):
+  - `planned_ids`: `integer(2)` named `c("age", "prior_ulcer")`
+  - `time`: `numeric(n)` (positive finite follow-up days)
+  - `status`: `integer(n)` (`0L`/`1L` event indicator)
+  - `X_std`: `numeric` matrix `n x 3` (`treatment`, standardized `age`, `prior_ulcer`)
+  - `age_mean`, `age_sd`, `age_max`: `numeric(1)`
+  - `n_events`: `integer(1)`
+- `reference` (internal list from `.fit_breslow_cox_reference()`):
+  - `beta`: named `numeric(p)`
+  - `loglik`: `numeric(1)`
+  - `score`: `numeric(p)`
+  - `info`: `numeric` matrix `p x p`
+  - `X`, `time`, `status`, `n_events`: inputs used for verification
+  - For `"Adjusted"` only (attached in `fit_nsaid_outcome_models()`):
+    `planned_ids`, `age_sd`, `age_max`.
+
+**Dependencies:** `CohortMethod`, `Cyclops`, `Andromeda`, `dplyr`, `survival`,
+`stats`.
+
+**New packages:** None (`survival` 3.8.6 is already pinned in `renv.lock`).
+
+---
+
+### `tests/check-nsaid-outcome-models.R` — Modify
+
+**Responsibility:** Verify the new identifiability, risk-set separation,
+risk-set collinearity, and profile-likelihood CI cutoff guarantees alongside
+all existing outcome-model acceptance checks.
+
+#### New helper and test additions inside `tests/check-nsaid-outcome-models.R`
+
+##### `age_separation_fixture_subjects()` — Local test helper
+
+- **Purpose:** Build the exact 64-person risk-set age-separation fixture
+  reproduced in `review.md`.
+- **Args:** None.
+- **Returns:** `data.frame` matching `create_fixture_db()`'s `subjects` schema.
+- **Pseudocode:**
+  ```text
+  1. Loop over all 8 arm (1, 0) x prior_ulcer (0, 1) x age (48, 70) cells
+     (use ordering age -> ulcer -> arm, where Cyclops otherwise returns status
+     "OK" with a corrupted treatment CI).
+  2. For each cell:
+     a. day <- if (age == 70L) 10L else 30L
+     b. n_bleeds <- 2L + ulcer + as.integer(arm == 1L)
+     c. Emit 8 subjects with index_date = 2020-01-01, year_of_birth = 2020L - age,
+        obs_end_offset = day, death_offset = NA_integer_, spell_style = "single",
+        raw_ulcer_offsets = if (ulcer == 1L) -60L else integer(0).
+     d. First n_bleeds subjects get bleed_offset = day and raw_gi_offsets = day;
+        remaining (8 - n_bleeds) get bleed_offset = NA_integer_ and
+        raw_gi_offsets = integer(0).
+  3. Bind rows and attach arm = c("celecoxib", "non_selective_nsaid")[cohort_definition_id].
+  4. Return the 64-row subjects data.frame (24 total events: 14 celecoxib,
+     10 comparator).
+  ```
+
+##### `independent_breslow_profile_drop(beta1, X, time, status, ll_hat)` — Local test helper
+
+- **Purpose:** Independently compute $\ell(\hat{\beta}) - \ell_p(\beta_1)$ in
+  the test file using `survival::coxph(..., ties = "breslow")` (without calling
+  production internal helpers, so tests remain an independent oracle).
+- **Args:** `beta1` (`numeric(1)`), `X` (`numeric` matrix `n x p`), `time`
+  (`numeric(n)`), `status` (`integer(n)`), `ll_hat` (`numeric(1)`).
+- **Returns:** `numeric(1)` profile log-likelihood drop.
+- **Pseudocode:**
+  ```text
+  1. For p == 1 (Crude): evaluate Breslow loglik at beta1 using
+     survival::coxph(Surv(time, status) ~ offset(beta1 * X[, 1]),
+       ties = "breslow", init = numeric(0))$loglik[1] (or direct
+     survival::coxph(..., iter.max = 0, init = beta1)$loglik[1]).
+  2. For p > 1 (Adjusted): fit
+     survival::coxph(Surv(time, status) ~ X[, -1] + offset(beta1 * X[, 1]),
+       ties = "breslow",
+       control = survival::coxph.control(eps = 1e-09, iter.max = 50L))
+     with warning capture (assert zero warnings) and extract fit$loglik[2].
+  3. Return ll_hat - profile_ll.
+  ```
+
+##### Test cases to add to `run_nsaid_outcome_model_checks()`
+
+1. **Tied-event profile-likelihood CI cutoff parity (on the existing 128-person
+   fixture):**
+   - Explicitly assert the fixture contains tied event times:
+     `anyDuplicated(population$survivalTime[population$outcomeCount == 1L]) > 0L`.
+   - Using `adjusted_reference$loglik[2]` and `crude_reference$loglik[2]` from
+     `survival::coxph(..., ties = "breslow")` and `independent_breslow_profile_drop()`,
+     check all four CI endpoints (`Adjusted` lower/upper, `Crude` lower/upper)
+     satisfy `abs(drop - 0.5 * stats::qchisq(0.95, df = 1)) <= 5e-3`.
+2. **Unit checks on `summarize_nsaid_cox_fit()` for new guards:**
+   - **Non-finite nuisance main-effect interval (without `reference`):** copy
+     `known_fit`, set `outcomeModelmainEffectEstimates$logUb95[1] <- Inf`, and
+     assert `summarize_nsaid_cox_fit()` rejects it naming the affected
+     covariate/bound.
+   - **Ordered-but-corrupted treatment CI (with `reference`):** construct an
+     adjusted `reference` via `.fit_breslow_cox_reference()` (attaching
+     `planned_ids`, `age_sd`, `age_max`), copy `known_fit`, set
+     `outcomeModelTreatmentEstimate$logUb95 <- logRr + 10` (still strictly
+     ordered around `logRr`, mimicking the `564,017` failure), and assert
+     `summarize_nsaid_cox_fit(..., reference = adjusted_reference)` rejects it
+     citing the profile-likelihood cutoff.
+3. **Pre-fit risk-set collinearity check (on a derived payload of the 128-person
+   fixture):**
+   - Build a modified study payload (via `fixture_payload_subset()` or a tiny
+     dedicated fixture DB) where overall `(1, treatment, age, prior_ulcer)` is
+     full rank and both arms and ulcer levels have events, **but** all subjects
+     with differing ages are censored before the earliest event time so `age`
+     is constant inside every event risk set.
+   - Assert `resolve_nsaid_cox_covariates()` and `fit_nsaid_outcome_models()`
+     reject it with an error naming `age` and `risk-set` / `information`.
+4. **End-to-end regression for the `review.md` risk-set age-separation case:**
+   - Create a temporary read-only DuckDB from `age_separation_fixture_subjects()`.
+   - Inside `with_nsaid_study_population(graph, sep_db_path, run = ...)`:
+     - Verify the fixture satisfies the old pre-fit checks: 64 at-risk rows,
+       14 celecoxib and 10 comparator events, events in both ulcer levels,
+       variation in age and ulcer, and full rank of `(1, treatment, age, prior_ulcer)`.
+     - Call `expect_error_matching(fit_nsaid_outcome_models(study), ...)` and
+       require an actionable error mentioning `Adjusted`, `age`, and
+       `separat|monotone|infinite|identif`.
+   - Confirm the temporary separation DB remains unmodified (MD5 unchanged, no
+     WAL).
+
+---
+
+### `README.md` — Modify
+
+**Responsibility:** Accurately describe the complete project scope (DAG
+diagnostics, synthetic recorded cohort generation, and direct `CohortMethod`
+Cox modeling of recorded GI bleeding) and give readers a clear two-command
+recipe for the 50,000-person reference analysis without conflating it with the
+10,000-person default or historical phenotype reports.
+
+#### Specific edits
+
+1. **Opening scope paragraph (`README.md:23–28`):**
+   - Replace the stale final sentence ("The project generates the recorded
+     synthetic cohorts from the frozen simulator configuration, but does not
+     validate phenotypes, fit models, or estimate effects.") with a concise,
+     accurate statement:
+     - The project generates synthetic recorded cohorts from the frozen
+       simulator configuration, links the simplified DAG's saved baseline
+       adjustment set (`Age at initiation` and `Recorded prior peptic ulcer
+       disease`) to OMOP measurements, and fits unpenalized DAG-adjusted and
+       crude cause-specific Cox models for first recorded GI bleeding via
+       `CohortMethod`.
+     - Preserve the explicit caveats: phenotypes are not clinically validated,
+       and because the simulator-informed OMOP DAG leaves a backdoor path open,
+       the fitted models demonstrate the workflow rather than proving causal
+       identification of true GI bleeding.
+2. **New subsection `## Reproduce the 50,000-person reference analysis`**
+   (placed immediately after `## Run a simulation` and before `## Project files`):
+   - State clearly that `config/simulation.yaml` (10,000 people ->
+     `simulation-output/gp-pilot`) is the default pilot configuration and that
+     `report.qmd` and `causal-graphs.qmd` remain the historical phenotype and
+     graph-diagnostic reports.
+   - Give the exact two-command recipe for the 50,000-person analysis reported
+     in `abstract.qmd` (noting `simulation-output/` is gitignored and requires
+     the pinned `omopsimR` installation):
+     ```sh
+     Rscript scripts/generate_simulated_cohorts.R \
+       simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+     Rscript scripts/fit-nsaid-outcome-models.R \
+       simulation-output/gp-50000-20261217/omopsim.duckdb
+     ```
+   - Note that `scripts/fit-nsaid-outcome-models.R` reads a temporary copy of
+     the database without modifying the source file, and mention the regression
+     check `Rscript tests/check-nsaid-outcome-models.R`.
+3. **`## Project files` table (`README.md:226–240`):**
+   - Add concise rows for `abstract.qmd`, `config/simulation-50k.yaml`,
+     `scripts/review-causal-graph-generation.R`,
+     `R/dag_baseline_covariates.R`, `R/nsaid_study_population.R`,
+     `R/nsaid_outcome_models.R`, `scripts/fit-nsaid-outcome-models.R`, and
+     `tests/check-nsaid-outcome-models.R` (and companion check scripts
+     `check-causal-graph-generation.R`, `check-dag-baseline-covariates.R`,
+     `check-nsaid-study-population.R`) so the inventory matches the current
+     repository.
+
+---
+
+### `.project/overview.qmd` — Modify
+
+**Responsibility:** Keep the maintainer overview consistent with the fitted
+Cox analysis scope and the two-command 50,000-person reproduction recipe while
+preserving standalone Quarto rendering without `omopsimR` or the gitignored
+database.
+
+#### Specific edits
+
+1. **`## Start here` (`.project/overview.qmd:21–25`):**
+   - Update the final sentence ("The project also generates synthetic recorded
+     cohorts; it does not validate phenotypes, fit models, or estimate
+     effects.") to state that the project also generates synthetic recorded
+     cohorts, links the simplified DAG's saved baseline adjustment set to
+     `CohortMethod` covariates and study populations, and fits unpenalized
+     adjusted and crude cause-specific Cox models for first recorded GI
+     bleeding (reported for the 50,000-person run in `abstract.qmd`), while
+     still not clinically validating phenotypes or claiming identification of
+     true GI bleeding under the OMOP-only graph.
+   - Explicitly distinguish the default 10,000-person pilot
+     (`config/simulation.yaml`), the historical graph/phenotype reports
+     (`causal-graphs.qmd` and `report.qmd`), and the 50,000-person reference
+     analysis (`config/simulation-50k.yaml` and `abstract.qmd`).
+2. **`## How it works`:**
+   - Add numbered item 8 summarizing the Tasks 004–008 analysis pipeline
+     (`scripts/review-causal-graph-generation.R`,
+     `R/dag_baseline_covariates.R`, `R/nsaid_study_population.R`,
+     `R/nsaid_outcome_models.R`, `scripts/fit-nsaid-outcome-models.R`, and
+     `abstract.qmd`), noting that `fit_nsaid_outcome_models()` verifies
+     risk-set identifiability, finite-MLE existence, and Breslow
+     profile-likelihood CI cutoffs before returning estimates.
+   - Update the final sentence of `## Design decisions` (links to task plans)
+     to mention Tasks 003–009 or note that later task plans live under
+     `TASKS/`.
+3. **`## Examples`:**
+   - Add a brief non-executed subsection `### Reference 50,000-person analysis`
+     after `### Simulation and cohort checks` with the exact two-command recipe:
+     ```sh
+     Rscript scripts/generate_simulated_cohorts.R \
+       simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+     Rscript scripts/fit-nsaid-outcome-models.R \
+       simulation-output/gp-50000-20261217/omopsim.duckdb
+     ```
+     and a pointer to `Rscript tests/check-nsaid-outcome-models.R`. Keep it as
+     a plain `sh` fenced block (not executed during `quarto render`) so the
+     overview still renders without `omopsimR` or the database.
+4. **`## What changed and why`:**
+   - Prepend one concise dated bullet noting the DAG-adjusted Cox workflow,
+     identifiability/profile-CI hardening, and updated entry documentation.
+
+---
+
+### `abstract.qmd` — Modify
+
+**Responsibility:** Ensure a reader starting from a fresh checkout can
+reproduce the 50,000-person reference database before running the model-fitting
+command, while keeping the 10,000-person default and earlier reports distinct.
+
+#### Specific edits
+
+1. **Reproduction block (`abstract.qmd:333–342`):**
+   - Replace the single-command reproduction block with the concise two-command
+     recipe showing how to generate the gitignored 50,000-person reference
+     database with `config/simulation-50k.yaml` (distinct from the default
+     10,000-person configuration in `config/simulation.yaml` and the historical
+     phenotype/graph reports) and then fit the models:
+     ```sh
+     Rscript scripts/generate_simulated_cohorts.R \
+       simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+     Rscript scripts/fit-nsaid-outcome-models.R \
+       simulation-output/gp-50000-20261217/omopsim.duckdb
+     ```
+   - Keep the existing clarifications: generating the database requires the
+     pinned `omopsimR` installation documented in `README.md`, fitting reads a
+     temporary copy without modifying the database, and rendering shows the
+     example without executing it.
+   - Make no edits to Background, Methods, Results, Conclusions, the DAG
+     figure, or the Capr/workflow code chunks.
+
+## Data Flow
+
+```text
+study (Task 006 callback payload)
+        ↓
+.extract_nsaid_cox_design()
+  ├─ Existing payload / covariate / overall-rank validation
+  ├─ .eval_breslow_cox(beta = 0) → I(0) for Adjusted (3x3) & Crude (1x1)
+  └─ .check_positive_definite_info(I(0))
+        ↓ design (planned_ids, time, status, X_std, age_sd, age_max)
+.fit_breslow_cox_reference()  [Adjusted (3-term) & Crude (1-term)]
+  ├─ survival::coxph(..., ties = "breslow") with strict zero-warning capture
+  ├─ .eval_breslow_cox(beta_ref) → loglik, score, I(beta_ref)
+  └─ stationarity + .check_positive_definite_info(I(beta_ref))
+        ↓ adjusted_reference, crude_reference
+CohortMethod::fitOutcomeModel()  [Adjusted & Crude, unpenalized Cyclops]
+        ↓ OutcomeModel objects
+summarize_nsaid_cox_fit(..., reference = ...)
+  ├─ Existing status / terms / counts / coef / confint checks
+  ├─ Finite outcomeModelLogLikelihood & mainEffectEstimates bounds check
+  └─ .verify_nsaid_cox_fit_against_reference()
+       ├─ Log-likelihood & rescaled coefficient parity + Cyclops score & I(beta_cm)
+       └─ .verify_nsaid_cox_profile_ci()
+            └─ Constrained nuisance Cox fit (Adjusted) / direct Breslow (Crude)
+               verifying |Δℓ(log_lb, log_ub) - ½ χ²_{1,0.95}| ≤ 5e-3
+        ↓
+list(estimates = 2-row data.frame, arm_summary = study$arm_summary)
+```
+
+## Execution Checklist
+
+1. [ ] Add pure-R Breslow evaluator `.eval_breslow_cox()` and Fisher
+   information validator `.check_positive_definite_info()` to
+   `R/nsaid_outcome_models.R`.
+2. [ ] Extract `.extract_nsaid_cox_design()` in `R/nsaid_outcome_models.R`
+   with the $\beta = 0$ event-risk-set information checks for Adjusted and
+   Crude, and delegate `resolve_nsaid_cox_covariates()` to it without changing
+   its signature or return type.
+3. [ ] Implement `.fit_breslow_cox_reference()`,
+   `.verify_nsaid_cox_profile_ci()`, and
+   `.verify_nsaid_cox_fit_against_reference()` in `R/nsaid_outcome_models.R`.
+4. [ ] Update `summarize_nsaid_cox_fit()` (adding optional `reference = NULL`,
+   finite `outcomeModelLogLikelihood`, and `outcomeModelmainEffectEstimates`
+   bound validation) and wire both reference checks into
+   `fit_nsaid_outcome_models()`.
+5. [ ] Add `age_separation_fixture_subjects()`,
+   `independent_breslow_profile_drop()`, and the four new test blocks (tied
+   profile-CI cutoff parity, tampered nuisance/CI unit tests, risk-set
+   collinearity check, and end-to-end age-separation regression) to
+   `tests/check-nsaid-outcome-models.R`.
+6. [ ] Run `Rscript tests/check-nsaid-outcome-models.R` and confirm all checks
+   pass.
+7. [ ] Run
+   `Rscript scripts/fit-nsaid-outcome-models.R simulation-output/gp-50000-20261217/omopsim.duckdb`
+   and confirm the published 50,000-person estimates reproduce unchanged
+   (Adjusted HR `1.1624`, 95% CI `0.6237`–`2.2193`; Crude HR `1.5010`, 95% CI
+   `0.8213`–`2.8171`).
+8. [ ] Update `README.md` (opening scope, new 50,000-person two-command
+   reproduction section keeping the 10,000-person default and historical
+   reports distinct, and `Project files` table).
+9. [ ] Update `.project/overview.qmd` (`Start here`, `How it works`,
+   non-executed two-command recipe in `Examples`, and `What changed and why`).
+10. [ ] Update `abstract.qmd` reproduction block (lines 333–342) with the
+    two-command generation and fit recipe.
+11. [ ] Verify Quarto renders cleanly without requiring the simulation
+    database: render `abstract.qmd` (HTML and Typst/PDF) and
+    `.project/overview.qmd` (HTML), and rerun the non-provenance test suite
+    (`tests/check-simulated-cohorts.R`,
+    `tests/check-causal-graph-generation.R`,
+    `tests/check-dag-baseline-covariates.R`,
+    `tests/check-nsaid-study-population.R`, and
+    `tests/check-nsaid-outcome-models.R`).

@@ -21,8 +21,20 @@ specification, build an oracle or OMOP view, and query the adjustment diagnostic
 [`causal-graphs.qmd`](../causal-graphs.qmd) is the structural scientific
 report. [`report.qmd`](../report.qmd) is a separate simplified demonstration
 with clinical exposure and outcome endpoints and a separate measurement sketch.
-The project also generates synthetic recorded cohorts; it does not validate
-phenotypes, fit models, or estimate effects.
+The project also generates synthetic recorded cohorts, links the simplified
+DAG's saved baseline adjustment set (`Age at initiation` and `Recorded prior
+peptic ulcer disease`) to `CohortMethod` covariates and study populations, and
+fits unpenalized adjusted and crude cause-specific Cox models for first
+recorded GI bleeding (reported for the 50,000-person run in
+[`abstract.qmd`](../abstract.qmd)). It still does not clinically validate
+phenotypes or claim identification of true GI bleeding under the OMOP-only
+graph. The committed [`config/simulation.yaml`](../config/simulation.yaml)
+defaults to a 10,000-person pilot in `simulation-output/gp-pilot`;
+[`causal-graphs.qmd`](../causal-graphs.qmd) and
+[`report.qmd`](../report.qmd) remain the historical graph-diagnostic and
+phenotype reports, while
+[`config/simulation-50k.yaml`](../config/simulation-50k.yaml) and
+[`abstract.qmd`](../abstract.qmd) define the 50,000-person reference analysis.
 
 ## How it works
 
@@ -59,6 +71,21 @@ phenotypes, fit models, or estimate effects.
    and publishes a database, CSV, effective JSON, and Parquet output.
    [`tests/check-simulated-cohorts.R`](../tests/check-simulated-cohorts.R)
    exercises in-memory fixtures and an optional small end-to-end simulation.
+8. The Tasks 004–008 analysis pipeline adds
+   [`scripts/review-causal-graph-generation.R`](../scripts/review-causal-graph-generation.R),
+   which builds the simplified clinical DAG with `Capr` phenotype bindings and
+   cohort-generation diagnostics. [`R/dag_baseline_covariates.R`](../R/dag_baseline_covariates.R)
+   resolves the saved adjustment set, stages the committed ulcer phenotype in a
+   private database copy, and supplies age and prior-ulcer covariate settings.
+   [`R/nsaid_study_population.R`](../R/nsaid_study_population.R) ingests the
+   prepared cohorts and recorded follow-up into `CohortMethod` and audits
+   subject-level parity. [`R/nsaid_outcome_models.R`](../R/nsaid_outcome_models.R)
+   fits the unpenalized adjusted and crude cause-specific Cox models, and
+   `fit_nsaid_outcome_models()` verifies risk-set identifiability, finite-MLE
+   existence, and Breslow profile-likelihood CI cutoffs before returning
+   estimates. [`scripts/fit-nsaid-outcome-models.R`](../scripts/fit-nsaid-outcome-models.R)
+   exposes that workflow as a CLI, and [`abstract.qmd`](../abstract.qmd) reports
+   the 50,000-person reference analysis.
 
 The lockfile pins R 4.6.1, CRAN `caugi` 1.4.0, and
 `rekkasa/CausalGraph` at `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`.
@@ -117,7 +144,9 @@ The study definition, detailed evidence, grouped mechanisms, and limitations
 are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The original
 implementation plans cover the
 [simulator-informed graph](TASKS/001-define-causal-graphs.qmd) and the
-[clinical demonstration](TASKS/002-define-report-dag.qmd).
+[clinical demonstration](TASKS/002-define-report-dag.qmd); later plans for
+simulation, the analysis pipeline, and the documentation and identifiability
+fixes (Tasks 003–009) live under `TASKS/`.
 
 ## Symbol inventory
 
@@ -472,8 +501,35 @@ Rscript scripts/generate_simulated_cohorts.R simulation-output/my-run
 See the [simulation setup and output documentation](../README.md#run-a-simulation)
 for the installation, alternate YAML configuration, and output layout.
 
+### Reference 50,000-person analysis
+
+The 50,000-person reference analysis reported in
+[`abstract.qmd`](../abstract.qmd) uses `config/simulation-50k.yaml`; the
+committed `config/simulation.yaml` defaults to a 10,000-person pilot in
+`simulation-output/gp-pilot`, and `report.qmd` and `causal-graphs.qmd` remain
+the historical phenotype and graph-diagnostic reports. From the project root,
+generate the gitignored reference database and fit the models with:
+
+```sh
+Rscript scripts/generate_simulated_cohorts.R \
+  simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+Rscript scripts/fit-nsaid-outcome-models.R \
+  simulation-output/gp-50000-20261217/omopsim.duckdb
+```
+
+Generation requires a fresh output path and the pinned `omopsimR` installation
+documented in the README; the fit uses a temporary copy of the database without
+modifying the source file. Run the outcome-model regression check with
+`Rscript tests/check-nsaid-outcome-models.R`. This block is shown without
+execution, so the overview renders without `omopsimR` or the database.
+
 ## What changed and why
 
+- **2026-12-19:** Connected the saved DAG baseline adjustment set to the
+  unpenalized adjusted and crude Cox workflow, hardened Cox fit validation for
+  risk-set identifiability, finite MLEs, and Breslow profile-likelihood CI
+  cutoffs, and updated the entry documentation with the 50,000-person
+  reproduction recipe.
 - **2026-12-16:** Added YAML-controlled source population size and per-run
   effective JSON hashing, preserving all other frozen settings
   ([`a917f8a`](https://github.com/rekkasa/poster-causal-graph/commit/a917f8a)).

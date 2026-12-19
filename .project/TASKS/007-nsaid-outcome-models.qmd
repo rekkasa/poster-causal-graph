@@ -1,0 +1,315 @@
+---
+title: "Code implementation plan: fit direct CohortMethod Cox models"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Fit two Cox models for first **recorded** GI bleeding on the same positive-risk
+population from [Task 006](006-cohortmethod-study-population.qmd). The primary
+model includes treatment, age at initiation, and recorded prior peptic ulcer.
+The crude reference includes treatment only. Reuse the two covariates from
+[Task 005](005-dag-baseline-covariates.qmd); there is no propensity-score step or
+additional feature extraction.
+
+Report the cause-specific hazard ratio for **celecoxib versus pooled
+diclofenac, naproxen, and ibuprofen**, its 95% confidence interval, and the
+study size and event count in each arm. The recorded outcome, day-1 entry, and
+censoring dates remain as defined in Task 006. Abstract integration is a
+separate task.
+
+## Assumptions
+
+- Both models are unpenalized. The DAG specifies two adjustment variables
+  for this analysis, so use ordinary partial-likelihood estimation and
+  explicitly disable CohortMethod's default cross-validated Laplace prior.
+  Use the pinned Cyclops Cox implementation's Breslow handling of ties and
+  treatment profile-likelihood confidence interval.
+- Fit both models to the original Task 006 population object, with its
+  `rowId` and `metaData` intact. The three subjects with no post-index time
+  in the 50,000-person run are already excluded from that population. This
+  task applies no new subject filters or covariate imputation.
+- An unestimable three-term model is an error. Empty arms, no events in
+  either arm, missing or degenerate adjustment covariates, a dropped term, or
+  an unusable treatment estimate/interval must not silently produce a
+  different adjusted model. The report is returned only after both fits
+  pass their checks.
+- These are cause-specific hazard ratios for recorded GI bleeding. Death
+  without a bleed ends the observed time at risk. The estimates are neither
+  365-day cumulative-incidence contrasts nor proof of causal identification:
+  the simulator-informed OMOP DAG still has an open backdoor path.
+
+## Language and Stack
+
+- **Language:** R 4.6.1, with the project `renv` library.
+- **Packages:** Pinned CohortMethod 6.0.3, Cyclops 3.7.1, FeatureExtraction
+  3.15.0, dplyr for collection, and `survival` 3.8.6 for an independent test
+  reference. No new dependencies.
+- **Style:** Sourceable functions, snake_case, explicit package
+  qualification, contextual `stop(..., call. = FALSE)` errors, and standalone
+  `Rscript` checks, as in Tasks 005 and 006.
+
+## File Layout
+
+```text
+R/
+└── nsaid_outcome_models.R          (new)
+scripts/
+└── fit-nsaid-outcome-models.R      (new)
+tests/
+└── check-nsaid-outcome-models.R    (new)
+```
+
+Reuse `with_nsaid_study_population()` from `R/nsaid_study_population.R` and
+the graph builder and sources listed in Task 006. The model module operates
+only on the callback payload; the CLI connects it to the prepared study.
+
+## Module Specs
+
+### `R/nsaid_outcome_models.R` — New
+
+**Responsibility:** Fit and validate the two direct Cox models and return a
+materialized report suitable for printing or using in the abstract later.
+
+#### `resolve_nsaid_cox_covariates(study)` — Internal
+
+- **Argument:** `study` (named Task 006 callback list with live
+  `cohort_method_data`, original `population`, `covariate_map`,
+  `arm_summary`, and `zero_days_at_risk`).
+- **Returns:** `integer(2)`, named `age` and `prior_ulcer`, in that order.
+- **Errors:** Report the arm or covariate that makes the requested fit
+  unestimable. Validate before invoking either model.
+- **Pseudocode:**
+
+  ```text
+  1. Require a live CohortMethodData handle, the original population with
+     study metadata, and the two planned map nodes:
+       Age at initiation                      (demographics)
+       Recorded prior peptic ulcer disease    (capr)
+     Resolve their distinct whole-number IDs from the map, never from row
+     positions or package defaults. The current IDs are 1002 and 1990.
+  2. Verify the population has unique rowIds, treatment 1/0, binary
+     outcomeCount, and finite positive survivalTime. Count risk rows and
+     events by arm and reconcile with arm_summary. Require both arms to
+     have subjects and events. Use the existing population as supplied.
+  3. Collect the existing covariate values for the population's rowIds, not
+     values for index-day exclusions. Require only the two planned IDs,
+     no duplicate (rowId, covariateId) keys, one finite positive age per
+     rowId, and value 1 for every emitted ulcer row. An omitted ulcer
+     row means 0. Include age and ulcer loss/degeneracy in error messages.
+  4. For validation only, align age and sparse ulcer presence to population
+     rowIds. Require variation in age and ulcer, an event in each ulcer
+     level, and full rank of intercept/treatment/age/ulcer (a centered or
+     rescaled age column may be used for the rank check). This detects
+     constant and completely confounded adjustment terms without changing
+     the Cox input. Apply no arbitrary minimum event count threshold.
+  5. Return the two IDs. Do not retain the validation design matrix or use
+     it as a substitute for CohortMethod's sparse covariates.
+  ```
+
+#### `summarize_nsaid_cox_fit(model, label, expected_covariate_ids, arm_summary)` — Internal
+
+- **Arguments:** `model` (`OutcomeModel` from CohortMethod); `label`
+  (`character(1)`, `"Adjusted"` or `"Crude"`); `expected_covariate_ids`
+  (`integer`, two IDs for adjusted and length zero for crude); `arm_summary`
+  (Task 006 two-row data frame).
+- **Returns:** One typed estimate row, with the columns specified below.
+- **Errors and checks:**
+  1. Require `outcomeModelStatus` equal to `"OK"`; include the returned
+     status and arm/event counts in an error. CohortMethod can report
+     fitting or confidence-limit failure via the result instead of throwing.
+  2. Check the names of `outcomeModelCoefficients` against the exact set
+     consisting of `outcomeModelTreatmentVarId` and the supplied adjustment
+     IDs. Require finite values and no missing or duplicate terms. Use the
+     treatment ID provided by the fit, not a hardcoded ID.
+     `getOutcomeModel()` filters zero coefficients and is unsuitable for
+     verifying term presence. A legitimate fitted zero is allowed.
+  3. Check `populationCounts$targetPersons` / `$comparatorPersons` (and the
+     corresponding `targetExposures` / `comparatorExposures`) and
+     `outcomeCounts$targetOutcomes` / `$comparatorOutcomes` against
+     `arm_summary$n_at_risk` and `$n_events` by arm ID. In this unstratified,
+     unweighted path CohortMethod uses all supplied rows; do not infer
+     attrition solely from these count fields, which are populated before
+     fitting.
+  4. Read the log HR with `stats::coef(model)` and the two log-scale 95%
+     bounds with `stats::confint(model, level = 0.95)`. Require the estimate
+     to agree with the named treatment coefficient. Require finite and
+     ordered values with the estimate inside the interval. Exponentiate
+     once and require finite, strictly positive HR and bounds; return
+     unrounded numbers. Leave fitting warnings visible.
+
+#### `fit_nsaid_outcome_models(study)`
+
+- **Argument:** `study` (Task 006 callback list, above). Fit inside that
+  callback while `cohort_method_data` is open.
+- **Returns:** `list(estimates = <data.frame>, arm_summary = <data.frame>)`.
+  The `estimates` rows are `"Adjusted"` then `"Crude"`; `arm_summary` is
+  the original two-row Task 006 table. Return no model handles, lazy
+  tables, or row-level data. `estimates` columns:
+
+  | Column | R type | Meaning |
+  |---|---|---|
+  | `model` | character | `Adjusted` or `Crude` |
+  | `hazard_ratio` | double | Celecoxib relative to pooled non-selective NSAIDs |
+  | `ci_95_lower` | double | Lower 95% profile-likelihood bound |
+  | `ci_95_upper` | double | Upper 95% profile-likelihood bound |
+  | `celecoxib_n` | integer | Celecoxib subjects at risk in the model population |
+  | `celecoxib_events` | integer | Recorded GI bleeds in that arm |
+  | `comparator_n` | integer | Pooled comparator subjects at risk |
+  | `comparator_events` | integer | Recorded GI bleeds in that arm |
+
+- **Fit settings and sequencing:**
+  1. Resolve and validate the two adjustment IDs. For both models use
+     `CohortMethod::createFitOutcomeModelArgs()` with `modelType = "cox"`,
+     `stratified = FALSE`, `inversePtWeighting = FALSE`,
+     `bootstrapCi = FALSE`, `profileBounds = NULL`,
+     `prior = Cyclops::createPrior(priorType = "none", useCrossValidation = FALSE)`,
+     and `control = Cyclops::createControl(threads = 1L, tolerance = 2e-07,
+     noiseLevel = "quiet")`. Leave interaction and exclusion lists at
+     their defaults. `profileBounds = NULL` skips the optional profile
+     curve; it does not skip the treatment confidence interval.
+  2. For the adjusted fit set `useCovariates = TRUE`,
+     `includeCovariateIds = unname(planned_ids)` and call
+     `CohortMethod::fitOutcomeModel(population = study$population,
+     cohortMethodData = study$cohort_method_data, fitOutcomeModelArgs = ...)`.
+     Validate this model before fitting the reference.
+  3. For the crude fit set `useCovariates = FALSE`. Omit
+     `includeCovariateIds` entirely; passing `integer(0)` explicitly is
+     rejected by the pinned settings constructor. Fit with the identical
+     `study$population` and no `cohortMethodData` argument. Validate with no
+     expected adjustment IDs. Assemble the two estimate rows.
+
+### `scripts/fit-nsaid-outcome-models.R` — New
+
+**Responsibility:** Reproduce and print the estimate on demand; keep the
+analysis callable separately from its text formatting.
+
+#### `main(args = commandArgs(trailingOnly = TRUE))`
+
+- **Argument:** `args` (`character`, zero or one nonblank path).
+- **Returns:** The report invisibly after printing it to stdout; no
+  report or model artifact is written.
+- **Behavior:** Default to
+  `simulation-output/gp-50000-20261217/omopsim.duckdb`. Source the generator,
+  graph builder, Task 005, Task 006, and the outcome-model module from the
+  project root. Call `with_nsaid_study_population(build_review_causal_graph(),
+  db_path, run = fit_nsaid_outcome_models)`. Print a labeled table with the
+  two HRs, 95% intervals, and each arm's at-risk size and events. Display
+  rounded results only at this stage. State the contrast direction, the
+  recorded endpoint, and the cause-specific interpretation. Print the
+  total index-day exclusions from `arm_summary` separately from the at-risk
+  counts. Use `if (sys.nframe() == 0L)` to guard the entry point.
+- **Errors:** Reject excess arguments or a blank path before sourcing the
+  analysis. On a missing or invalid DB, or an unsuccessful fit, surface
+  the error without printing a partial estimates table.
+
+### `tests/check-nsaid-outcome-models.R` — New
+
+**Responsibility:** Test the full model handoff on a nondegenerate prepared
+fixture, and check the direct fits against an independent Cox reference.
+Use one fixture and reusable assertions; Task 006 already tests extensive
+staging and cleanup cases.
+
+#### `run_nsaid_outcome_model_checks()`
+
+- **Arguments:** None.
+- **Returns:** `invisible(TRUE)` or stops with a specific assertion message.
+- **Fixture:** Reuse `create_fixture_db(db_path, subjects)` from
+  `tests/check-nsaid-study-population.R` via `sys.source()` in a test
+  environment so its standalone runner does not execute. Supply a new
+  subjects table with 32 replications in each of the four arm-by-ulcer
+  cells. For replication `r` use age
+  `35 + ((17*r + 13*arm + 7*ulcer) %% 51)`, an index date in 2020, and a
+  single observation spell. Give the first `7 + 5*(arm == 1) + 6*ulcer`
+  subjects in each cell an event on days
+  `20 + 10*((r + 3*arm + ulcer) %% 12)`. The repeated days ensure ties
+  across arms and ulcer levels. Set event-free observation ends to day
+  365 except a few shorter intervals among replications above 24. Record
+  ulcer at day −60 only in the positive cells. Add one otherwise valid
+  zero-time row per arm to verify those rows never reach the Cox models.
+  Use the fixture helper's input fields, including raw GI offsets for
+  the recorded event dates and empty lists where no raw events occur.
+- **Checks:**
+  1. In a Task 006 callback, run the production fits. Independently align
+     age and ulcer by `rowId` to the same population and fit
+     `survival::coxph(survival::Surv(survivalTime, outcomeCount) ~ treatment +
+     age + prior_ulcer, ties = "breslow")` and its treatment-only counterpart.
+     Compare the treatment log HRs with a numeric tolerance (start at
+     `2e-05` absolute). Check two correctly ordered rows, finite positive
+     HRs and ordered intervals, matched arm counts/events for both
+     models, and exclusion of the zero-time rows. Do not compare profile
+     intervals for equality with `coxph`'s Wald intervals.
+  2. Exercise representative pre-fit failures using the fixture payload
+     inside a live callback: zero events in one arm and no ulcer variation.
+     Exercise the fit-result checks with a known valid fit whose returned
+     status, coefficient names, or confidence limits are deliberately
+     replaced. Require meaningful errors for non-success, a missing
+     planned term, and an invalid interval.
+  3. Check that the CLI can run on a supplied fixture path, with model
+     labels, arm counts and events, and the 95% interval in its stdout.
+     Verify the source fixture remains unchanged. Do not repeat the full
+     Task 006 matrix of source DB and handle lifecycle tests.
+
+## Data Flow
+
+```text
+Task 006 live study payload
+  → validate the fixed population and the two mapped covariates
+  → adjusted CohortMethod Cox fit + treatment-only reference
+  → exact term/count checks and exponentiated treatment estimates
+  → materialized report tables
+  → Task 006 closes the data handle; CLI prints the estimates
+```
+
+## Verified Package Behavior and Reference Run
+
+- `fitOutcomeModel()` maps Cox time to `population$survivalTime`. Its
+  unstratified, unweighted path passes the full positive-risk population
+  to Cyclops. In an adjusted fit FeatureExtraction tidies the already
+  extracted covariates, including dividing age by the maximum age on the
+  fitted rows. This rescaling leaves the unpenalized treatment coefficient
+  unchanged. Do not label the fitted age coefficient as per year. The
+  explicit coefficient-ID check detects package removal of a redundant or
+  infrequent planned covariate.
+- The pinned Cyclops confidence interval profiles the log likelihood at the
+  95% likelihood-ratio cutoff. CohortMethod's S3 treatment `coef()` and
+  `confint()` methods return log-scale values. An independent Breslow
+  `survival::coxph()` run on the 50,000-person example agreed with both
+  treatment coefficients; Efron gave different values in the presence of
+  tied events.
+- A scratch test of the calls above on `gp-50000-20261217` returned `"OK"` for
+  both fits, with three adjusted terms and one crude term. The reference
+  below is for that run only; the implementation derives all values.
+
+  | Model | Cause-specific HR | 95% CI | Celecoxib | Pooled comparator |
+  |---|---:|---|---:|---:|
+  | Adjusted | 1.1624 | 0.6237–2.2193 | 26 / 2,912 | 17 / 2,816 |
+  | Crude | 1.5010 | 0.8213–2.8171 | 26 / 2,912 | 17 / 2,816 |
+
+  The arm columns are events / at-risk subjects. Two celecoxib entries and
+  one comparator entry had zero days at risk. The fitted population had
+  186 and 71 prior-ulcer positives, respectively.
+- The proposed synthetic fixture also ran through the Task 006 handoff and
+  reproduced both `coxph()` Breslow treatment coefficients within the
+  stated tolerance. It had 64 positive-risk subjects per arm, 30 and 20
+  events, and one zero-time exclusion per arm.
+
+## Execution Checklist
+
+1. [ ] Implement the input checks and resolve age/ulcer IDs from the Task 005
+   map inside the Task 006 callback.
+2. [ ] Implement both unpenalized fits, exact term and count checks, and
+   the unrounded treatment HR/95% confidence interval table.
+3. [ ] Add the guarded CLI with the documented default run and optional
+   DB path. Print arm sizes and events beside each estimate.
+4. [ ] Add and run `Rscript tests/check-nsaid-outcome-models.R`, including
+   Breslow Cox parity and boundary/failure cases.
+5. [ ] Run `Rscript tests/check-nsaid-study-population.R` to verify the
+   handoff still preserves the prepared study.
+6. [ ] If the 50,000-person DB is available, run
+   `Rscript scripts/fit-nsaid-outcome-models.R`. Reconcile risk counts, event
+   counts, model terms, and HRs/intervals with the verified reference above.

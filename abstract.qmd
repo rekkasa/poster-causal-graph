@@ -21,16 +21,14 @@ execute:
 
 ## Background
 
-Causal directed acyclic graphs (DAGs) guide the choice of adjustment variables
-in observational studies. Implementing an adjustment set in the OMOP CDM
-requires defining how each variable will be measured.
-
-When DAGs and phenotype definitions are maintained separately, it can be hard
-to tell which records are used to measure a variable, which variables lack a
-usable measure, and whether the proposed adjustment set can be implemented.
-We present [CausalGraph], an R package that links phenotype definitions to
-DAG nodes so investigators can review their causal and measurement assumptions
-together.
+Causal directed acyclic graphs (DAGs) can, among other things, be used to guide
+the choice of adjustment variables in observational studies. Implementing an
+adjustment set in OMOP CDM requires defining how each variable will be measured.
+When DAGs and phenotype definitions are maintained separately, it can be hard to
+tell which records are used to measure a variable, which variables lack a usable
+measure, and whether the proposed adjustment set can be implemented. We present
+[CausalGraph], an R package that links phenotype definitions to DAG nodes so
+investigators can review their causal and measurement assumptions together.
 
 ## Methods
 
@@ -39,30 +37,45 @@ OMOP concepts and alternative phenotype definitions to individual nodes.
 It supports [Capr] cohort definitions and ATLAS JSON, and allows investigators
 to export and import the graph together with its definitions.
 
-We illustrated the workflow in a simulated drug safety study of adults
-initiating a non-steroidal anti-inflammatory drug (NSAID) for osteoarthritis.
-The study question compared initiation of celecoxib with initiation of
-diclofenac, naproxen or ibuprofen (pooled). The outcome was a true gastrointestinal
-(GI) bleed on days 1–365 after initiation, with death before a qualifying
-bleed treated as a competing event. We queried adjustment sets in a simplified
-clinical DAG and used [omopsim] through [omopsimR] to generate a 10,000-person
-general-practice OMOP database. We illustrated bindings of candidate [Capr]
-cohorts for recorded celecoxib and pooled non-selective NSAID starts to the
-treatment-choice node, and dated peptic ulcer diagnoses to the prior-ulcer
-node. These event cohorts require additional timing and eligibility criteria
-for the study. In a second DAG based on the simulator's data-generating
-process, we queried baseline adjustment sets with access to simulator variables
-and again using only variables directly represented in OMOP records.
+We studied a 50,000-person simulated general-practice OMOP database generated
+with [omopsim] through [omopsimR]. Among adults with osteoarthritis, we compared
+eligible initiators of celecoxib with eligible initiators of pooled
+diclofenac, naproxen and ibuprofen, three non-steroidal anti-inflammatory drugs
+(NSAIDs). The clinical question concerned true gastrointestinal (GI) bleeding,
+with death before bleeding treated as a competing event. We analyzed the first
+recorded GI bleed on days 1–365 after eligible recorded initiation, censoring at
+death without a bleed, end of observation, or day 365. People with prior GI
+bleeding were eligible.
+
+In the simplified clinical DAG, the saved baseline backdoor set comprised age
+at initiation and recorded prior peptic ulcer disease. Age was the index
+calendar year minus the bound year of birth, and prior ulcer was any dated
+event from the bound [Capr] cohort on days −365 through −1. The workflow linked
+these measurements to the prepared eligible cohorts and recorded follow-up,
+then fitted an unpenalized cause-specific Cox model in [CohortMethod] with
+treatment and these two covariates, alongside a treatment-only reference on the
+same population. No propensity score was used. In a second DAG based on the
+simulator's data-generating process, we queried baseline adjustment sets with
+access to exact simulator variables and again using only variables directly
+represented in OMOP records.
 
 ## Results
 
 In the simplified DAG, adjusting for age at initiation and recorded prior
 peptic ulcer disease blocked all backdoor paths. The package's optimal
-adjustment set also included proton pump inhibitor use during follow-up, so
-it could not be implemented using baseline data alone. In the simulator-informed
-DAG, we found a baseline backdoor set when exact simulator variables were
-available. With OMOP records alone, an unmeasured common cause of treatment
-choice and bleeding left a backdoor path open.
+adjustment set also included prior GI bleeding and proton pump inhibitor (PPI)
+use during follow-up, so it could not be implemented using baseline data alone.
+In the simulator-informed DAG, we found a baseline backdoor set when exact
+simulator variables were available. With OMOP records alone, an unmeasured
+common cause of treatment choice and bleeding left a backdoor path open.
+
+Of 5,731 eligible initiators, 5,728 contributed post-index time at risk. Three
+initiators had no follow-up after the index day. There were 26 first recorded
+GI bleeds among 2,912 celecoxib initiators and 17 among 2,816 pooled comparator
+initiators. The DAG-adjusted cause-specific hazard ratio for celecoxib versus
+the pooled comparator was 1.16 (95% profile-likelihood CI 0.62–2.22). The crude
+hazard ratio on the same population was 1.50 (95% profile-likelihood CI
+0.82–2.82).
 
 We also defined candidate dated phenotypes for proton pump inhibitor starts and
 GI bleed diagnoses. The definitions use simulator-specific concept sets and have
@@ -70,13 +83,13 @@ not been clinically validated.
 
 ## Conclusions
 
-[CausalGraph] lets investigators review proposed adjustment variables
-alongside the phenotype definitions used to measure them. The simulation
-illustrates how unrecorded confounders can prevent sufficient adjustment
-with baseline data. These findings do not establish that the effect can be
-identified in a cohort defined from OMOP records. Future work will assess
-the candidate phenotypes and explore an analysis with [CohortMethod]. We
-did not estimate a treatment effect.
+[CausalGraph] links proposed adjustment variables to the phenotype definitions
+used to measure them. The worked example produced a DAG-adjusted estimate for
+recorded GI bleeding from the saved baseline adjustment set and its bound
+phenotypes. Because an unmeasured common cause left a backdoor path open in the
+simulator-informed DAG, these OMOP data and this adjustment do not establish
+that the true causal effect is identified. Future work will assess and
+clinically validate the candidate phenotypes.
 
 ## Illustrative code and DAG
 
@@ -279,6 +292,61 @@ recorded starts, which may differ from clinical initiation, and do not implement
 the eligibility rules for the active-comparator new-user cohorts. The
 [report](report.html) describes the concept searches, source counts, and
 remaining selection and validation steps.
+
+### From saved adjustment set to fitted model
+
+The snippets above illustrate measurement definitions. The fitted workflow uses
+the saved baseline adjustment set in `build_review_causal_graph()` and the
+already-prepared `results.cohort` and `results.nsaid_follow_up` tables. The
+modeled exposure and outcome are based on recorded dates; the active
+`yearOfBirth` and `ulcerStarts` bindings supply only the two baseline
+covariates. PPI use during follow-up is outside that baseline set.
+
+```{r}
+#| label: cohortmethod-workflow
+#| eval: false
+#| dev: ragg_png
+for (path in c(
+  "scripts/generate_simulated_cohorts.R",
+  "scripts/review-causal-graph-generation.R",
+  "R/dag_baseline_covariates.R",
+  "R/nsaid_study_population.R",
+  "R/nsaid_outcome_models.R"
+)) {
+  source(path)
+}
+
+analysis_graph <- build_review_causal_graph()
+baseline <- resolve_dag_baseline_covariates(graph = analysis_graph)
+baseline$covariate_map[, c(
+  "node", "alias", "covariate_id", "start_day", "end_day"
+)]
+
+result <- with_nsaid_study_population(
+  graph = analysis_graph,
+  db_path = "simulation-output/gp-50000-20261217/omopsim.duckdb",
+  run = fit_nsaid_outcome_models
+)
+result$estimates
+```
+
+The reported results come from `gp-50000-20261217`, the 50,000-person
+simulation run configured by `config/simulation-50k.yaml`. The committed
+`config/simulation.yaml` is the default 10,000-person configuration, and
+`report.qmd` and `causal-graphs.qmd` remain the historical phenotype and
+graph-diagnostic reports. From the project root, generate the gitignored
+reference database and fit the models with:
+
+```sh
+Rscript scripts/generate_simulated_cohorts.R \
+  simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+Rscript scripts/fit-nsaid-outcome-models.R \
+  simulation-output/gp-50000-20261217/omopsim.duckdb
+```
+
+Generating the database requires the pinned `omopsimR` installation documented
+in `README.md`. Fitting reads a temporary copy of the database without modifying
+the source file. Rendering shows the example without executing it.
 
 [CausalGraph]: https://github.com/rekkasa/CausalGraph
 [Capr]: https://ohdsi.github.io/Capr/

@@ -24,8 +24,13 @@ The baseline adjustment diagnostic finds an allowable backdoor separator in
 the oracle view but not in the OMOP view. This is a result for the specified
 graph and availability assumptions—not proof of identification in the
 recorded eligible cohort. The project generates the recorded synthetic cohorts
-from the frozen simulator configuration, but does not validate phenotypes, fit
-models, or estimate effects.
+from the frozen simulator configuration, links the simplified DAG's saved
+baseline adjustment set (`Age at initiation` and `Recorded prior peptic ulcer
+disease`) to OMOP measurements, and fits unpenalized DAG-adjusted and crude
+cause-specific Cox models for first recorded GI bleeding via `CohortMethod`.
+Phenotypes are not clinically validated, and because the simulator-informed
+OMOP DAG leaves a backdoor path open, the fitted models demonstrate the
+workflow rather than proving causal identification of true GI bleeding.
 
 ## Get started
 
@@ -225,19 +230,53 @@ simulation-output/gp-pilot/
   empty groups, while undefined statistics (such as sample SD with fewer than
   two people or a percentage with a zero denominator) are blank in the CSV.
 
+## Reproduce the 50,000-person reference analysis
+
+[`config/simulation.yaml`](config/simulation.yaml) (10,000 people, written to
+`simulation-output/gp-pilot`) is the default pilot configuration.
+[`report.qmd`](report.qmd) and [`causal-graphs.qmd`](causal-graphs.qmd) remain
+the historical phenotype and graph-diagnostic reports. The 50,000-person
+analysis reported in [`abstract.qmd`](abstract.qmd) uses
+[`config/simulation-50k.yaml`](config/simulation-50k.yaml). From the project
+root, generate the reference database and fit the models with:
+
+```sh
+Rscript scripts/generate_simulated_cohorts.R \
+  simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+Rscript scripts/fit-nsaid-outcome-models.R \
+  simulation-output/gp-50000-20261217/omopsim.duckdb
+```
+
+`simulation-output/` is gitignored, generation requires a fresh output path and
+the pinned `omopsimR` installation described above, and
+`scripts/fit-nsaid-outcome-models.R` reads a temporary copy of the database
+without modifying the source file. Run the outcome-model regression check with
+`Rscript tests/check-nsaid-outcome-models.R`.
+
 ## Project files
 
 | Path | Purpose |
 |---|---|
 | [`causal-graphs.qmd`](causal-graphs.qmd) | Reproducible scientific report |
 | [`report.qmd`](report.qmd) | Simplified clinical DAG and measurement sketch |
+| [`abstract.qmd`](abstract.qmd) | Conference abstract with DAG illustration and 50,000-person analysis |
 | [`graph/omopsim-spec.json`](graph/omopsim-spec.json) | Frozen simulator configuration |
-| [`config/simulation.yaml`](config/simulation.yaml) | Per-run population-size configuration |
+| [`config/simulation.yaml`](config/simulation.yaml) | Default 10,000-person population-size configuration |
+| [`config/simulation-50k.yaml`](config/simulation-50k.yaml) | 50,000-person reference population-size configuration |
 | [`graph/nodes.csv`](graph/nodes.csv), [`graph/edges.csv`](graph/edges.csv) | Construct inventory and evidence-backed arrows |
 | [`R/define_causal_graphs.R`](R/define_causal_graphs.R) | Spec reader, graph builder, and adjustment diagnostic |
 | [`scripts/generate_simulated_cohorts.R`](scripts/generate_simulated_cohorts.R) | Pilot generation, recorded cohorts, and CSV summary |
+| [`scripts/review-causal-graph-generation.R`](scripts/review-causal-graph-generation.R) | Review graph, Capr bindings, and cohort-generation diagnostics |
+| [`R/dag_baseline_covariates.R`](R/dag_baseline_covariates.R) | Saved baseline set, ulcer staging, and private database copy |
+| [`R/nsaid_study_population.R`](R/nsaid_study_population.R) | Prepared cohort and CohortMethod study-population audit |
+| [`R/nsaid_outcome_models.R`](R/nsaid_outcome_models.R) | Unpenalized adjusted and crude Cox models with fit validation |
+| [`scripts/fit-nsaid-outcome-models.R`](scripts/fit-nsaid-outcome-models.R) | CLI reproduction of the adjusted and crude Cox fits |
 | [`tests/check-causal-graphs.R`](tests/check-causal-graphs.R) | Graph and diagnostic checks |
+| [`tests/check-causal-graph-generation.R`](tests/check-causal-graph-generation.R) | Graph-review cohort-generation checks |
 | [`tests/check-simulated-cohorts.R`](tests/check-simulated-cohorts.R) | Recorded-cohort and summary fixture checks |
+| [`tests/check-dag-baseline-covariates.R`](tests/check-dag-baseline-covariates.R) | Baseline-covariate and private-copy checks |
+| [`tests/check-nsaid-study-population.R`](tests/check-nsaid-study-population.R) | Study-population handoff checks |
+| [`tests/check-nsaid-outcome-models.R`](tests/check-nsaid-outcome-models.R) | Direct Cox-model, profile-CI, and identifiability checks |
 | [`renv.lock`](renv.lock) | Reproducible R dependencies |
 | [`.project/overview.qmd`](.project/overview.qmd) | Maintainer overview and runnable examples |
 

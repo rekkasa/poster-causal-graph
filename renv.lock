@@ -9,6 +9,51 @@
     ]
   },
   "Packages": {
+    "Andromeda": {
+      "Package": "Andromeda",
+      "Version": "1.2.1",
+      "Source": "Repository",
+      "Type": "Package",
+      "Title": "Asynchronous Disk-Based Representation of Massive Data",
+      "Date": "2026-06-11",
+      "Authors@R": "c( person(\"Adam\", \"Black\", , \"black@ohdsi.org\", role = c(\"aut\")), person(\"Egill\", \"Fridgeirsson\", , \"e.fridgeirsson@erasmusmc.nl\", role = c(\"aut\")), person(\"Martijn\", \"Schuemie\", , \"schuemie@ohdsi.org\", role = c(\"aut\", \"cre\")), person(\"Marc A.\", \"Suchard\", , \"msuchard@ucla.edu\", role = c(\"aut\")), person(\"Observational Health Data Science and Informatics\", role = c(\"cph\")) )",
+      "Maintainer": "Martijn Schuemie <schuemie@ohdsi.org>",
+      "Description": "Storing very large data objects on a local drive, while still making it possible to manipulate the data in an efficient manner.",
+      "License": "Apache License 2.0",
+      "VignetteBuilder": "knitr",
+      "URL": "https://github.com/OHDSI/Andromeda",
+      "BugReports": "https://github.com/OHDSI/Andromeda/issues",
+      "Depends": [
+        "dplyr"
+      ],
+      "Imports": [
+        "DBI",
+        "zip",
+        "methods",
+        "dbplyr",
+        "tidyselect",
+        "cli",
+        "rlang",
+        "pillar",
+        "duckdb (>= 1.3.0)",
+        "memuse"
+      ],
+      "Suggests": [
+        "testthat",
+        "stringr",
+        "knitr",
+        "rmarkdown",
+        "tibble",
+        "rJava",
+        "rcmdcheck"
+      ],
+      "Encoding": "UTF-8",
+      "Config/roxygen2/version": "8.0.0",
+      "RoxygenNote": "8.0.0",
+      "NeedsCompilation": "no",
+      "Author": "Adam Black [aut], Egill Fridgeirsson [aut], Martijn Schuemie [aut, cre], Marc A. Suchard [aut], Observational Health Data Science and Informatics [cph]",
+      "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+    },
     "Capr": {
       "Package": "Capr",
       "Version": "3.0.0",
@@ -210,6 +255,127 @@
       "Author": "Anthony Sena [aut, cre], Jamie Gilbert [aut], Gowtham Rao [aut], Freddy Avila Cruz [aut], Martijn Schuemie [aut], Observational Health Data Science and Informatics [cph]",
       "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
     },
+    "CohortMethod": {
+      "Package": "CohortMethod",
+      "Version": "6.0.3",
+      "Source": "GitHub",
+      "Type": "Package",
+      "Title": "Comparative Cohort Method with Large Scale Propensity and Outcome Models",
+      "Date": "2026-06-22",
+      "Authors@R": "c( person(\"Martijn\", \"Schuemie\", , \"schuemie@ohdsi.org\", role = c(\"aut\", \"cre\")), person(\"Marc\", \"Suchard\", role = c(\"aut\")), person(\"Patrick\", \"Ryan\", role = c(\"aut\")) )",
+      "Maintainer": "Martijn Schuemie <schuemie@ohdsi.org>",
+      "Description": "Functions for performing comparative cohort studies in an observational database in the Observational Medical Outcomes Partnership (OMOP) Common  Data Model. Can extract all necessary data from a database. This implements large-scale propensity scores (LSPS) as described in Tian et al. (2018) <doi:10.1093/ije/dyy120>, using a large set of covariates, including for example all drugs, diagnoses, procedures,  as well as age, comorbidity indexes, etc. Large scale regularized regression is used to  fit the propensity and outcome models as described in Suchard et al. (2013) <doi:10.1145/2414416.2414791>.  Functions are included for trimming, stratifying, (variable and fixed ratio) matching and  weighting by propensity scores, as well as diagnostic functions, such as propensity score distribution  plots and plots showing covariate balance before and after matching and/or trimming. Supported  outcome models are (conditional) logistic regression, (conditional) Poisson regression, and  (stratified) Cox regression. Also included are Kaplan-Meier plots that can adjust for  the stratification or matching.",
+      "License": "Apache License 2.0",
+      "VignetteBuilder": "knitr",
+      "URL": "https://ohdsi.github.io/CohortMethod/, https://github.com/OHDSI/CohortMethod",
+      "BugReports": "https://github.com/OHDSI/CohortMethod/issues",
+      "Depends": [
+        "R (>= 4.1.0)",
+        "DatabaseConnector (>= 6.0.0)",
+        "Cyclops (>= 3.6.0)",
+        "FeatureExtraction (>= 3.0.0)",
+        "Andromeda (>= 0.6.3)"
+      ],
+      "Imports": [
+        "methods",
+        "utils",
+        "ggplot2",
+        "gridExtra",
+        "grid",
+        "readr",
+        "plyr",
+        "dplyr",
+        "rlang",
+        "Rcpp (>= 0.11.2)",
+        "SqlRender (>= 1.18.0)",
+        "survival",
+        "ParallelLogger (>= 3.4.2)",
+        "checkmate",
+        "EmpiricalCalibration",
+        "jsonlite",
+        "R6",
+        "digest"
+      ],
+      "Suggests": [
+        "testthat",
+        "pROC",
+        "knitr",
+        "rmarkdown",
+        "Eunomia",
+        "zip",
+        "withr",
+        "R.utils",
+        "RSQLite",
+        "ResultModelManager",
+        "markdown",
+        "PSweight"
+      ],
+      "SystemRequirements": "Java",
+      "LinkingTo": [
+        "Rcpp"
+      ],
+      "NeedsCompilation": "yes",
+      "Roxygen": "list(markdown = TRUE)",
+      "Encoding": "UTF-8",
+      "Config/roxygen2/version": "8.0.0",
+      "Author": "Martijn Schuemie [aut, cre], Marc Suchard [aut], Patrick Ryan [aut]",
+      "RemoteType": "github",
+      "RemoteHost": "api.github.com",
+      "RemoteUsername": "OHDSI",
+      "RemoteRepo": "CohortMethod",
+      "RemoteRef": "main",
+      "RemoteSha": "dd1a2a856ef608547a99d3db2d60d5c872f80dc6"
+    },
+    "Cyclops": {
+      "Package": "Cyclops",
+      "Version": "3.7.1",
+      "Source": "Repository",
+      "Type": "Package",
+      "Title": "Cyclic Coordinate Descent for Logistic, Poisson and Survival Analysis",
+      "Authors@R": "c( person(\"Marc A.\", \"Suchard\", email = \"msuchard@ucla.edu\", role = c(\"aut\",\"cre\")), person(\"Martijn J.\", \"Schuemie\", role = \"aut\"), person(\"Trevor R.\", \"Shaddox\", role = \"aut\"), person(\"Yuxi\", \"Tian\", role = \"aut\"), person(\"Jianxiao\", \"Yang\", role = \"aut\"), person(\"Eric\", \"Kawaguchi\", role = \"aut\"), person(\"Sushil\", \"Mittal\", role =\"ctb\"), person(\"Observational Health Data Sciences and Informatics\", role = \"cph\"), person(\"Marcus\", \"Geelnard\", role = c(\"cph\", \"ctb\"), comment = \"provided the TinyThread library\"), person(\"Rutgers University\", role = c(\"cph\", \"ctb\"), comment = \"provided the HParSearch routine\"), person(\"R Development Core Team\", role = c(\"cph\", \"ctb\"), comment = \"provided the ZeroIn routine\") )",
+      "Description": "This model fitting tool incorporates cyclic coordinate descent and majorization-minimization approaches to fit a variety of regression models found in large-scale observational healthcare data.  Implementations focus on computational optimization and fine-scale parallelization to yield efficient inference in massive datasets.  Please see: Suchard, Simpson, Zorych, Ryan and Madigan (2013) <doi:10.1145/2414416.2414791>.",
+      "License": "Apache License 2.0",
+      "LazyData": "Yes",
+      "Biarch": "true",
+      "URL": "https://github.com/ohdsi/cyclops",
+      "BugReports": "https://github.com/ohdsi/cyclops/issues",
+      "Depends": [
+        "R (>= 3.5.0)"
+      ],
+      "Imports": [
+        "rlang",
+        "Matrix",
+        "Rcpp (>= 0.12.12)",
+        "Andromeda",
+        "dplyr",
+        "methods",
+        "survival",
+        "tidyr",
+        "bit",
+        "bit64"
+      ],
+      "LinkingTo": [
+        "Rcpp",
+        "RcppEigen (>= 0.3.2)"
+      ],
+      "Suggests": [
+        "testthat",
+        "readr",
+        "MASS",
+        "gnm",
+        "ggplot2",
+        "microbenchmark",
+        "cmprsk",
+        "boot",
+        "rsample"
+      ],
+      "NeedsCompilation": "yes",
+      "RoxygenNote": "7.3.2",
+      "Encoding": "UTF-8",
+      "Author": "Marc A. Suchard [aut, cre], Martijn J. Schuemie [aut], Trevor R. Shaddox [aut], Yuxi Tian [aut], Jianxiao Yang [aut], Eric Kawaguchi [aut], Sushil Mittal [ctb], Observational Health Data Sciences and Informatics [cph], Marcus Geelnard [cph, ctb] (provided the TinyThread library), Rutgers University [cph, ctb] (provided the HParSearch routine), R Development Core Team [cph, ctb] (provided the ZeroIn routine)",
+      "Maintainer": "Marc A. Suchard <msuchard@ucla.edu>",
+      "Repository": "CRAN"
+    },
     "DBI": {
       "Package": "DBI",
       "Version": "1.4.0",
@@ -323,6 +489,99 @@
       "NeedsCompilation": "no",
       "Author": "Martijn Schuemie [aut, cre], Marc Suchard [aut], Adam Black [aut], Observational Health Data Science and Informatics [cph], Microsoft Inc. [cph] (SQL Server JDBC driver), PostgreSQL Global Development Group [cph] (PostgreSQL JDBC driver), Oracle Inc. [cph] (Oracle JDBC driver), Amazon Inc. [cph] (RedShift JDBC driver)",
       "Maintainer": "Martijn Schuemie <schuemie@ohdsi.org>",
+      "Repository": "CRAN"
+    },
+    "EmpiricalCalibration": {
+      "Package": "EmpiricalCalibration",
+      "Version": "3.1.4",
+      "Source": "Repository",
+      "Type": "Package",
+      "Title": "Routines for Performing Empirical Calibration of Observational Study Estimates",
+      "Date": "2025-02-14",
+      "Authors@R": "c( person(\"Martijn\", \"Schuemie\", , \"schuemie@ohdsi.org\", role = c(\"aut\", \"cre\"), comment = c(ORCID = \"0000-0002-0817-5361\")), person(\"Marc\", \"Suchard\", role = c(\"aut\"), comment = c(ORCID = \"0000-0001-9818-479X\")) )",
+      "Maintainer": "Martijn Schuemie <schuemie@ohdsi.org>",
+      "Description": "Routines for performing empirical calibration of observational study estimates. By using a set of negative control hypotheses we can estimate the empirical null distribution of a particular observational study setup. This empirical null distribution can be used to compute a calibrated p-value, which reflects the probability of observing an estimated effect size when the null hypothesis is true taking both random and systematic error into account. A similar approach can be used to calibrate confidence intervals, using both negative and positive controls.  For more details, see Schuemie et al. (2013) <doi:10.1002/sim.5925> and Schuemie et al. (2018) <doi:10.1073/pnas.1708282114>.",
+      "VignetteBuilder": "knitr",
+      "Depends": [
+        "R (>= 3.5.0)"
+      ],
+      "Imports": [
+        "ggplot2 (>= 2.0.0)",
+        "gridExtra",
+        "methods",
+        "rlang",
+        "Rcpp"
+      ],
+      "Suggests": [
+        "knitr",
+        "markdown",
+        "rmarkdown",
+        "testthat",
+        "Cyclops",
+        "survival",
+        "Sequential"
+      ],
+      "License": "Apache License 2.0",
+      "LinkingTo": [
+        "Rcpp"
+      ],
+      "NeedsCompilation": "yes",
+      "URL": "https://ohdsi.github.io/EmpiricalCalibration/, https://github.com/OHDSI/EmpiricalCalibration",
+      "BugReports": "https://github.com/OHDSI/EmpiricalCalibration/issues",
+      "RoxygenNote": "7.3.2",
+      "Encoding": "UTF-8",
+      "Author": "Martijn Schuemie [aut, cre] (<https://orcid.org/0000-0002-0817-5361>), Marc Suchard [aut] (<https://orcid.org/0000-0001-9818-479X>)",
+      "Repository": "https://packagemanager.posit.co/cran/latest"
+    },
+    "FeatureExtraction": {
+      "Package": "FeatureExtraction",
+      "Version": "3.15.0",
+      "Source": "Repository",
+      "Type": "Package",
+      "Title": "Generating Features for a Cohort",
+      "Date": "2026-12-02",
+      "Authors@R": "c( person(\"Martijn\", \"Schuemie\", , \"schuemie@ohdsi.org\", role = c(\"aut\")), person(\"Marc\", \"Suchard\", role = c(\"aut\")), person(\"Patrick\", \"Ryan\", role = c(\"aut\")), person(\"Jenna\", \"Reps\", role = c(\"aut\")), person(\"Anthony\", \"Sena\", , \"sena@ohdsi.org\", role = c(\"aut\")), person(\"Ger\", \"Inberg\", , \"g.inberg@erasmusmc.nl\", role = c(\"aut\", \"cre\")), person(\"Observational Health Data Science and Informatics\", role = c(\"cph\")) )",
+      "Maintainer": "Ger Inberg <g.inberg@erasmusmc.nl>",
+      "Description": "An R interface for generating features for a cohort using data in the Common Data Model. Features can be constructed using default or custom made feature definitions. Furthermore it's possible to aggregate features and get the summary statistics.",
+      "Depends": [
+        "R (>= 3.5.0)",
+        "DatabaseConnector (>= 3.0.0)",
+        "Andromeda (>= 1.0.0)"
+      ],
+      "Imports": [
+        "methods",
+        "dplyr",
+        "rJava",
+        "jsonlite",
+        "SqlRender (>= 1.18.0)",
+        "ParallelLogger (>= 2.0.2)",
+        "cli",
+        "pillar",
+        "readr",
+        "rlang",
+        "RSQLite",
+        "DBI",
+        "checkmate",
+        "vroom"
+      ],
+      "Suggests": [
+        "testthat",
+        "knitr",
+        "rmarkdown",
+        "Eunomia (>= 2.0.0)",
+        "withr",
+        "curl",
+        "httr"
+      ],
+      "License": "Apache License 2.0",
+      "VignetteBuilder": "knitr",
+      "URL": "https://github.com/OHDSI/FeatureExtraction",
+      "BugReports": "https://github.com/OHDSI/FeatureExtraction/issues",
+      "NeedsCompilation": "no",
+      "Encoding": "UTF-8",
+      "Language": "en-US",
+      "Config/roxygen2/version": "8.1.0",
+      "Author": "Martijn Schuemie [aut], Marc Suchard [aut], Patrick Ryan [aut], Jenna Reps [aut], Anthony Sena [aut], Ger Inberg [aut, cre], Observational Health Data Science and Informatics [cph]",
       "Repository": "CRAN"
     },
     "MASS": {
@@ -522,6 +781,62 @@
       "Maintainer": "Yaoxiang Li <liyaoxiang@outlook.com>",
       "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
     },
+    "RSQLite": {
+      "Package": "RSQLite",
+      "Version": "3.54.1",
+      "Source": "Repository",
+      "Title": "SQLite Interface for R",
+      "Date": "2026-11-28",
+      "Authors@R": "c( person(\"Kirill\", \"Müller\", , \"kirill@cynkra.com\", role = c(\"aut\", \"cre\"), comment = c(ORCID = \"0000-0002-1416-3412\")), person(\"Hadley\", \"Wickham\", role = \"aut\"), person(c(\"David\", \"A.\"), \"James\", role = \"aut\"), person(\"Seth\", \"Falcon\", role = \"aut\"), person(\"D. Richard\", \"Hipp\", role = \"ctb\", comment = \"for the included SQLite sources\"), person(\"Dan\", \"Kennedy\", role = \"ctb\", comment = \"for the included SQLite sources\"), person(\"Joe\", \"Mistachkin\", role = \"ctb\", comment = \"for the included SQLite sources\"), person(, \"SQLite Authors\", role = \"ctb\", comment = \"for the included SQLite sources\"), person(\"Liam\", \"Healy\", role = \"ctb\", comment = \"for the included SQLite sources\"), person(\"R Consortium\", role = \"fnd\"), person(, \"RStudio\", role = \"cph\") )",
+      "Description": "Embeds the SQLite database engine in R and provides an interface compliant with the DBI package. The source for the SQLite engine and for various extensions is included. System libraries will never be consulted because this package relies on static linking for the plugins it includes; this also ensures a consistent experience across all installations. Optionally, when libcurl is available at build time, an experimental HTTP/HTTPS virtual file system (VFS) can be enabled to allow read-only access to remote immutable SQLite database files via URIs.",
+      "License": "LGPL (>= 2.1)",
+      "URL": "https://rsqlite.r-dbi.org, https://github.com/r-dbi/RSQLite",
+      "BugReports": "https://github.com/r-dbi/RSQLite/issues",
+      "Depends": [
+        "R (>= 3.1.0)"
+      ],
+      "Imports": [
+        "bit64",
+        "blob (>= 1.2.0)",
+        "DBI (>= 1.2.0)",
+        "memoise",
+        "methods",
+        "rlang"
+      ],
+      "Suggests": [
+        "callr",
+        "cli",
+        "DBItest (>= 1.8.0)",
+        "decor",
+        "gert",
+        "gh",
+        "hms",
+        "httpuv",
+        "knitr",
+        "magrittr",
+        "pkgconfig",
+        "rmarkdown",
+        "rvest",
+        "testthat (>= 3.1.5)",
+        "withr",
+        "xml2"
+      ],
+      "LinkingTo": [
+        "cpp11 (>= 0.4.0)"
+      ],
+      "VignetteBuilder": "knitr, rmarkdown",
+      "Config/Needs/website": "r-dbi/dbitemplate",
+      "Config/autostyle/scope": "line_breaks",
+      "Config/autostyle/strict": "false",
+      "Config/testthat/edition": "3",
+      "Encoding": "UTF-8",
+      "Collate": "'SQLiteConnection.R' 'SQLKeywords_SQLiteConnection.R' 'SQLiteDriver.R' 'SQLite.R' 'SQLiteResult.R' 'coerce.R' 'compatRowNames.R' 'copy.R' 'cpp11.R' 'datasetsDb.R' 'dbAppendTable_SQLiteConnection.R' 'dbBeginTransaction.R' 'dbBegin_SQLiteConnection.R' 'dbBind_SQLiteResult.R' 'dbClearResult_SQLiteResult.R' 'dbColumnInfo_SQLiteResult.R' 'dbCommit_SQLiteConnection.R' 'dbConnect_SQLiteConnection.R' 'dbConnect_SQLiteDriver.R' 'dbDataType_SQLiteConnection.R' 'dbDataType_SQLiteDriver.R' 'dbDisconnect_SQLiteConnection.R' 'dbExistsTable_SQLiteConnection_Id.R' 'dbExistsTable_SQLiteConnection_character.R' 'dbFetch_SQLiteResult.R' 'dbGetException_SQLiteConnection.R' 'dbGetInfo_SQLiteConnection.R' 'dbGetInfo_SQLiteDriver.R' 'dbGetPreparedQuery.R' 'dbGetPreparedQuery_SQLiteConnection_character_data.frame.R' 'dbGetRowCount_SQLiteResult.R' 'dbGetRowsAffected_SQLiteResult.R' 'dbGetStatement_SQLiteResult.R' 'dbHasCompleted_SQLiteResult.R' 'dbIsValid_SQLiteConnection.R' 'dbIsValid_SQLiteDriver.R' 'dbIsValid_SQLiteResult.R' 'dbListObjects_SQLiteConnection.R' 'dbListResults_SQLiteConnection.R' 'dbListTables_SQLiteConnection.R' 'dbQuoteIdentifier_SQLiteConnection_SQL.R' 'dbQuoteIdentifier_SQLiteConnection_character.R' 'dbReadTable_SQLiteConnection_character.R' 'dbRemoveTable_SQLiteConnection_character.R' 'dbRollback_SQLiteConnection.R' 'dbSendPreparedQuery.R' 'dbSendPreparedQuery_SQLiteConnection_character_data.frame.R' 'dbSendQuery_SQLiteConnection_character.R' 'dbUnloadDriver_SQLiteDriver.R' 'dbUnquoteIdentifier_SQLiteConnection_SQL.R' 'dbWriteTable_SQLiteConnection_character_character.R' 'dbWriteTable_SQLiteConnection_character_data.frame.R' 'db_bind.R' 'deprecated.R' 'export.R' 'fetch_SQLiteResult.R' 'httpvfs.R' 'httpvfs_config.R' 'import-standalone-check_suggested.R' 'import-standalone-purrr.R' 'initExtension.R' 'initRegExp.R' 'isSQLKeyword_SQLiteConnection_character.R' 'make.db.names_SQLiteConnection_character.R' 'pkgconfig.R' 'show_SQLiteConnection.R' 'sqlData_SQLiteConnection.R' 'table.R' 'transactions.R' 'utils.R' 'version.R' 'zzz.R'",
+      "Config/roxygen2/version": "8.1.1.9000",
+      "NeedsCompilation": "yes",
+      "Author": "Kirill Müller [aut, cre] (ORCID: <https://orcid.org/0000-0002-1416-3412>), Hadley Wickham [aut], David A. James [aut], Seth Falcon [aut], D. Richard Hipp [ctb] (for the included SQLite sources), Dan Kennedy [ctb] (for the included SQLite sources), Joe Mistachkin [ctb] (for the included SQLite sources), SQLite Authors [ctb] (for the included SQLite sources), Liam Healy [ctb] (for the included SQLite sources), R Consortium [fnd], RStudio [cph]",
+      "Maintainer": "Kirill Müller <kirill@cynkra.com>",
+      "Repository": "CRAN"
+    },
     "Rcpp": {
       "Package": "Rcpp",
       "Version": "1.1.2",
@@ -553,6 +868,45 @@
       "Author": "Dirk Eddelbuettel [aut, cre] (ORCID: <https://orcid.org/0000-0001-6419-907X>), Romain Francois [aut] (ORCID: <https://orcid.org/0000-0002-2444-4226>), JJ Allaire [aut] (ORCID: <https://orcid.org/0000-0003-0174-9868>), Kevin Ushey [aut] (ORCID: <https://orcid.org/0000-0003-2880-7407>), Qiang Kou [aut] (ORCID: <https://orcid.org/0000-0001-6786-5453>), Nathan Russell [aut], Iñaki Ucar [aut] (ORCID: <https://orcid.org/0000-0001-6403-5550>), Doug Bates [aut] (ORCID: <https://orcid.org/0000-0001-8316-9503>), John Chambers [aut]",
       "Maintainer": "Dirk Eddelbuettel <edd@debian.org>",
       "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+    },
+    "RcppEigen": {
+      "Package": "RcppEigen",
+      "Version": "0.5.0.1-1",
+      "Source": "Repository",
+      "Type": "Package",
+      "Title": "'Rcpp' Integration for the 'Eigen' Templated Linear Algebra Library",
+      "Date": "2026-11-23",
+      "Authors@R": "c(person(\"Doug\", \"Bates\", role = \"aut\", comment = c(ORCID = \"0000-0001-8316-9503\")), person(\"Dirk\", \"Eddelbuettel\", role = c(\"aut\", \"cre\"), email = \"edd@debian.org\", comment = c(ORCID = \"0000-0001-6419-907X\")), person(\"Romain\", \"Francois\", role = \"aut\", comment = c(ORCID = \"0000-0002-2444-4226\")), person(\"Yixuan\", \"Qiu\", role = \"aut\", comment = c(ORCID = \"0000-0003-0109-6692\")), person(\"Authors of\", \"Eigen\", role = \"cph\", comment = \"Authorship and copyright in included Eigen library as detailed in inst/COPYRIGHTS\"))",
+      "Copyright": "See the file COPYRIGHTS for various Eigen copyright details",
+      "Description": "R and 'Eigen' integration using 'Rcpp'. 'Eigen' is a C++ template library for linear algebra: matrices, vectors, numerical solvers and related algorithms.  It supports dense and sparse matrices on integer, floating point and complex numbers, decompositions of such matrices, and solutions of linear systems. Its performance on many algorithms is comparable with some of the best implementations based on 'Lapack' and level-3 'BLAS'. The 'RcppEigen' package includes the header files from the 'Eigen' C++ template library. Thus users do not need to install 'Eigen' itself in order to use 'RcppEigen'. Since version 3.1.1, 'Eigen' is licensed under the Mozilla Public License (version 2); earlier version were licensed under the GNU LGPL version 3 or later. 'RcppEigen' (the 'Rcpp' bindings/bridge to 'Eigen') is licensed under the GNU GPL version 2 or later, as is the rest of 'Rcpp'.",
+      "License": "GPL (>= 2) | file LICENSE",
+      "LazyLoad": "yes",
+      "Depends": [
+        "R (>= 3.6.0)"
+      ],
+      "LinkingTo": [
+        "Rcpp"
+      ],
+      "Imports": [
+        "Rcpp (>= 0.11.0)",
+        "stats",
+        "utils"
+      ],
+      "Suggests": [
+        "Matrix",
+        "inline",
+        "tinytest",
+        "pkgKitten",
+        "microbenchmark"
+      ],
+      "URL": "https://github.com/RcppCore/RcppEigen, https://dirk.eddelbuettel.com/code/rcpp.eigen.html",
+      "BugReports": "https://github.com/RcppCore/RcppEigen/issues",
+      "RoxygenNote": "6.0.1",
+      "VignetteBuilder": "Rcpp",
+      "NeedsCompilation": "yes",
+      "Author": "Doug Bates [aut] (ORCID: <https://orcid.org/0000-0001-8316-9503>), Dirk Eddelbuettel [aut, cre] (ORCID: <https://orcid.org/0000-0001-6419-907X>), Romain Francois [aut] (ORCID: <https://orcid.org/0000-0002-2444-4226>), Yixuan Qiu [aut] (ORCID: <https://orcid.org/0000-0003-0109-6692>), Authors of Eigen [cph] (Authorship and copyright in included Eigen library as detailed in inst/COPYRIGHTS)",
+      "Maintainer": "Dirk Eddelbuettel <edd@debian.org>",
+      "Repository": "CRAN"
     },
     "ResultModelManager": {
       "Package": "ResultModelManager",
@@ -2921,6 +3275,43 @@
       "NeedsCompilation": "no",
       "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
     },
+    "plyr": {
+      "Package": "plyr",
+      "Version": "1.8.9",
+      "Source": "Repository",
+      "Title": "Tools for Splitting, Applying and Combining Data",
+      "Authors@R": "person(\"Hadley\", \"Wickham\", , \"hadley@rstudio.com\", role = c(\"aut\", \"cre\"))",
+      "Description": "A set of tools that solves a common set of problems: you need to break a big problem down into manageable pieces, operate on each piece and then put all the pieces back together.  For example, you might want to fit a model to each spatial location or time point in your study, summarise data by panels or collapse high-dimensional arrays to simpler summary statistics. The development of 'plyr' has been generously supported by 'Becton Dickinson'.",
+      "License": "MIT + file LICENSE",
+      "URL": "http://had.co.nz/plyr, https://github.com/hadley/plyr",
+      "BugReports": "https://github.com/hadley/plyr/issues",
+      "Depends": [
+        "R (>= 3.1.0)"
+      ],
+      "Imports": [
+        "Rcpp (>= 0.11.0)"
+      ],
+      "Suggests": [
+        "abind",
+        "covr",
+        "doParallel",
+        "foreach",
+        "iterators",
+        "itertools",
+        "tcltk",
+        "testthat"
+      ],
+      "LinkingTo": [
+        "Rcpp"
+      ],
+      "Encoding": "UTF-8",
+      "LazyData": "true",
+      "RoxygenNote": "7.2.3",
+      "NeedsCompilation": "yes",
+      "Author": "Hadley Wickham [aut, cre]",
+      "Maintainer": "Hadley Wickham <hadley@rstudio.com>",
+      "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+    },
     "png": {
       "Package": "png",
       "Version": "0.1-9",
@@ -3626,6 +4017,36 @@
       "Author": "Hadley Wickham [aut, cre, cph], Posit Software, PBC [cph, fnd]",
       "Maintainer": "Hadley Wickham <hadley@posit.co>",
       "Repository": "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+    },
+    "survival": {
+      "Package": "survival",
+      "Version": "3.8-6",
+      "Source": "Repository",
+      "Title": "Survival Analysis",
+      "Priority": "recommended",
+      "Date": "2026-01-09",
+      "Depends": [
+        "R (>= 3.5.0)"
+      ],
+      "Imports": [
+        "graphics",
+        "Matrix",
+        "methods",
+        "splines",
+        "stats",
+        "utils"
+      ],
+      "LazyData": "Yes",
+      "LazyDataCompression": "xz",
+      "ByteCompile": "Yes",
+      "Authors@R": "c(person(c(\"Terry\", \"M\"), \"Therneau\", email=\"therneau.terry@mayo.edu\", role=c(\"aut\", \"cre\")), person(\"Thomas\", \"Lumley\", role=c(\"ctb\", \"trl\"), comment=\"original S->R port and R maintainer until 2009\"), person(\"Atkinson\", \"Elizabeth\", role=\"ctb\"), person(\"Crowson\", \"Cynthia\", role=\"ctb\"))",
+      "Description": "Contains the core survival analysis routines, including definition of Surv objects,  Kaplan-Meier and Aalen-Johansen (multi-state) curves, Cox models, and parametric accelerated failure time models.",
+      "License": "LGPL (>= 2)",
+      "URL": "https://github.com/therneau/survival",
+      "NeedsCompilation": "yes",
+      "Author": "Terry M Therneau [aut, cre], Thomas Lumley [ctb, trl] (original S->R port and R maintainer until 2009), Atkinson Elizabeth [ctb], Crowson Cynthia [ctb]",
+      "Maintainer": "Terry M Therneau <therneau.terry@mayo.edu>",
+      "Repository": "CRAN"
     },
     "svglite": {
       "Package": "svglite",

@@ -1,0 +1,331 @@
+---
+title: "Code implementation plan: build the CohortMethod study population"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Ingest the prepared celecoxib and pooled non-selective NSAID cohorts into
+CohortMethod and construct the study population for first **recorded** GI
+bleeding on days 1–365. Use the indices in `results.cohort`, the endpoint and
+censoring dates in `results.nsaid_follow_up`, and the two DAG-derived covariate
+settings from [Task 005](005-dag-baseline-covariates.qmd). Verify subject-level
+parity before handing off CohortMethod data and the population to the caller.
+Outcome modeling, propensity scores, oracle comparisons, and abstract edits
+are later tasks.
+
+## Assumptions
+
+- The prepared database is the source of truth for treatment assignment,
+  dates, and the qualifying endpoint. A discrepancy between its prepared
+  tables and the CohortMethod data is an error. The analysis does not query
+  raw condition records to select GI-bleed events.
+- Preserve every prepared entry at ingestion. The only permitted loss from
+  the risk population is an entry whose available follow-up ends on index
+  day; it contributes zero days to the day-1 risk window. Report those
+  entries explicitly by arm and reason. A single populated arm, no events,
+  or no positive-risk rows are valid descriptive outputs. An entirely empty
+  input cohort remains an error under Task 005's contract.
+- Provide CohortMethod with the generator's **merged** observation spell for
+  each index. CohortMethod 6.0.3 joins index dates to raw `observation_period`
+  rows and can multiply rows when periods overlap or truncate follow-up when
+  periods are adjacent. Use a separate staging schema inside Task 005's
+  private copy to represent the merged spells; leave the raw CDM and
+  prepared tables intact.
+
+## Language and Stack
+
+- **Language:** R 4.6.1 and DuckDB SQL; use the existing `renv` library.
+- **Packages:** Pinned CohortMethod 6.0.3, FeatureExtraction 3.15.0,
+  DatabaseConnector 8.0.0, DBI, DuckDB, Andromeda, and dplyr for collection.
+  Task 005 supplies the graph and phenotype extraction dependencies.
+- **Style:** Sourceable R functions, snake_case for new R names, explicit
+  package qualification, contextual `stop(..., call. = FALSE)` errors, and a
+  standalone Rscript acceptance check. No new package dependencies.
+
+## File Layout
+
+```text
+R/
+└── nsaid_study_population.R       (new)
+scripts/
+└── generate_simulated_cohorts.R   (modify: extract existing spell SQL into a helper)
+tests/
+└── check-nsaid-study-population.R (new)
+```
+
+Reuse `with_dag_baseline_covariates()` in `R/dag_baseline_covariates.R` and
+`build_review_causal_graph()` in `scripts/review-causal-graph-generation.R`.
+From the project root, callers source the generator for its validation and
+spell helpers, then the Task 005 and Task 006 modules. Source the graph
+builder when constructing the example graph. Sourcing these files should
+not create any study data.
+
+## Module Specs
+
+### `scripts/generate_simulated_cohorts.R` — Modify
+
+**Responsibility:** Share the existing definition of an observation spell
+with the study-population adapter.
+
+#### `create_observation_spells(con)`
+
+- **Argument:** `con` (open DuckDB `DBIConnection`).
+- **Returns:** `invisible(NULL)` after creating the temporary
+  `observation_spells` table on that connection, with columns `person_id`,
+  `spell_number`, `spell_start_date`, and `spell_end_date`.
+- **Implementation:** Extract the `CREATE OR REPLACE TEMP TABLE
+  observation_spells` block from `build_recorded_cohorts()` into this helper
+  and call it in the same place. Keep the existing running maximum over
+  earlier end dates and the rule that a gap of more than one day between
+  interval endpoints starts a new spell. Collapse identical
+  `(person_id, start_date, end_date)` intervals before the window functions
+  so tied duplicates cannot produce extra spells. Do not change any
+  downstream eligibility or follow-up rules.
+- **Errors:** Propagate SQL errors. The caller validates raw observation
+  period inputs. Keep the generator's existing `validate_follow_up_rows()`
+  available for reuse without changing its contract.
+
+### `R/nsaid_study_population.R` — New
+
+**Responsibility:** Stage CohortMethod inputs inside Task 005's private DB,
+construct and audit the population, and expose the live CohortMethod data
+only while the downstream callback is running.
+
+#### `stage_nsaid_study_inputs(con)` — Internal
+
+- **Argument:** `con` (open `DatabaseConnector` DuckDB connection to the
+  private DB).
+- **Returns:** A `data.frame` with one row per prepared entry, sorted by
+  `person_id`. Use `character` for exact SQL `CAST(person_id AS VARCHAR)`,
+  `integer` for `cohort_definition_id` (values `1L`/`2L` only), `character`
+  for `arm` and `follow_up_status`, `logical` for `prior_gi_bleed` (audit
+  only), and `Date` for `index_date`, `spell_start_date`,
+  `observation_end_date`, `available_follow_up_end_date`,
+  `recorded_death_date`, and `recorded_gi_bleed_date`. Only the two recorded
+  event dates may be missing.
+- **Errors:** Report the relevant table or first offending subject for a
+  missing input or column, incompatible schema, prepared-table mismatch,
+  invalid dates, inconsistent or absent observation spell, or collision
+  with staged schema/table names. Abort before CohortMethod ingestion.
+- **Pseudocode:**
+
+  ```text
+  1. Task 005 has already validated results.cohort. Check results.nsaid_follow_up
+     and main.observation_period exist with the required columns. Require
+     integral SQL types for IDs and DATE types for date fields; reject nonfinite
+     dates, allowing NULL only for death and bleed in nsaid_follow_up. Validate
+     nonmissing, ordered raw observation dates for the prepared subjects.
+  2. Reuse validate_follow_up_rows(con, "results.nsaid_follow_up") to check
+     unique person, arm, date bounds, and status. In particular:
+       end = min(index + 365, observation end, death if present);
+       bleed, when present, occurs strictly after index and at or before end;
+       an observed bleed takes precedence over same-day recorded death.
+     Use a full join on exact SQL IDs to require cohort/follow-up parity in
+     both directions for subject, arm ID, index, and available end. Keep the
+     canonical dates; do not repair inconsistent records.
+  3. Reject an existing dag_study_cdm schema or results.dag_gi_bleed_outcome
+     table/view (case-insensitive). Run create_observation_spells(con).
+     For each study entry require exactly one merged spell containing index,
+     beginning by index - 365 and ending at observation_end_date from the
+     canonical row. A genuine gap is never bridged. Check this even when
+     death or the horizon is earlier than the observation end.
+  4. Create schema dag_study_cdm. Make dag_study_cdm.person a view of
+     main.person. Materialize dag_study_cdm.observation_period with exactly
+     the selected spell per prepared subject: person_id,
+     observation_period_start_date, observation_period_end_date. Use a
+     persistent table in the private file because CohortMethod reconnects.
+     Leave main.observation_period as-is.
+  5. Create results.dag_gi_bleed_outcome with BIGINT cohort_definition_id
+     and subject_id, and DATE start/end. Insert one record per nonnull
+     recorded_gi_bleed_date, cohort ID 3, subject = person_id, start and end
+     both equal that date. Zero endpoint records is valid. Collect the
+     canonical snapshot with the selected spell start before disconnecting.
+  ```
+
+#### `audit_nsaid_study_population(canonical, cohort_method_data, population, covariate_map)` — Internal
+
+- **Arguments:** `canonical` (`data.frame` as above); `cohort_method_data`
+  (open `CohortMethodData`); `population` (`data.frame` from
+  `createStudyPopulation()`); `covariate_map` (Task 005 two-row `data.frame`).
+- **Returns:** Named list:
+  - `arm_summary`: two-row `data.frame` in arm-ID order, including empty
+    arms. Columns: `cohort_definition_id` (integer), `arm` (character), and
+    integer counts `n_prepared`, `n_ingested`, `n_zero_days_at_risk`,
+    `n_at_risk`, `n_events`, and `n_prior_gi_bleed_at_risk`.
+  - `zero_days_at_risk`: the canonical rows with available end equal to
+    index, including a typed zero-row frame when none. `follow_up_status`,
+    `recorded_death_date`, and `observation_end_date` identify why no
+    post-index time was available.
+- **Errors:** Stop on a parity or covariate invariant failure, naming the
+  comparison and a mismatched subject or study `rowId` when applicable.
+- **Pseudocode:**
+
+  ```text
+  1. Collect cohorts, outcomes, and covariates while CohortMethodData is open.
+     Require unique, nonmissing rowId and personId in cohorts. Match personId
+     to the canonical character person_id, without numeric conversion;
+     require exact bijection and agreement in treatment (1 for arm 1, 0 for
+     arm 2), index, daysFromObsStart, daysToObsEnd, and daysToCohortEnd.
+     Translate expected events to those CohortMethod rowIds.
+  2. Require the exact set of ingested outcome rows: one for each canonical
+     person with a bleed date, with outcomeId 3 and daysToEvent equal to the
+     date difference. Check duplicates before comparing sets. An event on
+     the last observed or alive day is included.
+  3. Match population to cohorts by rowId. createStudyPopulation() omits
+     personId; do not add a join by row order or reconstruct rowId. Require
+     exactly the ingested rows with positive follow-up. All excluded rows
+     must have available end equal to index and no event. For retained
+     rows require matching treatment/index and check:
+       riskStart = 1;
+       riskEnd = timeAtRisk = available end - index;
+       outcomeCount = 1 if a recorded bleed exists, otherwise 0;
+       daysToEvent = event day or NA;
+       survivalTime = event day for events, otherwise timeAtRisk.
+     This includes any subject with pre-index bleeding who has risk time.
+  4. On ingested rows verify only the two planned covariate IDs, no duplicate
+     (rowId, covariateId), one finite age per rowId, and only value 1 for
+     emitted ulcer rows. Absence of ulcer rows is valid. Compute summaries
+     from the exact matches; do not edit the CohortMethod data or covariates.
+  ```
+
+#### `with_nsaid_study_population(graph, db_path, run)`
+
+- **Arguments:** `graph` (`CausalGraph` R6 object for Task 005); `db_path`
+  (`character(1)` path to the checkpointed prepared DuckDB); `run` (function
+  accepting one named list, `study`).
+- **Callback input:** `study$cohort_method_data` (live `CohortMethodData`),
+  `study$population` (`data.frame` or tibble retaining CohortMethod metadata),
+  `study$covariate_map` (Task 005 map), `study$arm_summary`, and
+  `study$zero_days_at_risk` (the two audit data frames). Pass the original
+  `population` to the future fitter so its attributes and row IDs survive.
+- **Returns:** The callback's result. The callback may return summaries or
+  other materialized results, but must not return the live `CohortMethodData`
+  handle or lazy references to it.
+- **Errors and ownership:** Validate `run` before staging. Inside
+  `with_dag_baseline_covariates()`, stage via a local connection scope and
+  disconnect before `getDbCohortMethodData()` opens its own connection.
+  Register `Andromeda::close()` as soon as the CohortMethod data is returned;
+  close on success or error after audit/callback and before Task 005 removes
+  the copy. If setting `errorReportFileLocation` for package-generated SQL
+  reports, scope it to the private directory and restore it on exit.
+  Let staging, parity, and callback errors propagate.
+- **Exact CohortMethod settings:**
+
+  | Call | Arguments to pin |
+  |---|---|
+  | `createGetDbCohortMethodDataArgs()` | `removeDuplicateSubjects = "keep all"`, `firstExposureOnly = FALSE`, `washoutPeriod = 0L`, `restrictToCommonPeriod = FALSE`, `maxCohortSize = 0L`, `studyStartDate = ""`, `studyEndDate = ""`, `covariateSettings = baseline$covariate_settings` |
+  | `getDbCohortMethodData()` | Task 005 `connection_details`, `cdmDatabaseSchema = "dag_study_cdm"`, `tempEmulationSchema = NULL`, `targetId = 1L`, `comparatorId = 2L`, `outcomeIds = 3L`, `exposureDatabaseSchema = "results"`, `exposureTable = "cohort"`, `outcomeDatabaseSchema = "results"`, `outcomeTable = "dag_gi_bleed_outcome"`, and the preceding settings |
+  | `createCreateStudyPopulationArgs()` | `removeSubjectsWithPriorOutcome = FALSE`, `riskWindowStart = 1L`, `startAnchor = "cohort start"`, `riskWindowEnd = 0L`, `endAnchor = "cohort end"`, `minDaysAtRisk = 1L`, `censorAtNewRiskWindow = FALSE` |
+  | `createStudyPopulation()` | Open `cohortMethodData`, `outcomeId = 3L`, and the preceding settings; let it construct its own `population` from the ingested cohorts |
+
+  Leave age/gender/nesting restrictions unset. Keep the default
+  `maxDaysAtRisk` (99,999); the validated prepared end supplies the actual
+  365-day cap. CohortMethod computes inclusive `timeAtRisk` as
+  `riskEnd - riskStart + 1`; with `riskStart = 1`, day-0 censoring yields
+  zero and day-1 censoring yields one. Run the audit before invoking `run`.
+
+### `tests/check-nsaid-study-population.R` — New
+
+**Responsibility:** Test the full Task 005 → staging → CohortMethod handoff
+with a small file-backed synthetic database and reusable fixture mutations.
+Follow the standalone check style of `tests/check-dag-baseline-covariates.R`.
+
+#### `run_nsaid_study_population_checks()`
+
+- **Arguments:** None.
+- **Returns:** `invisible(TRUE)` or stops with a specific assertion message.
+- **Checks:**
+  1. **Risk boundaries.** Use both arms and cases for a prior bleed, a raw
+     day-0 bleed, a day-1 bleed, a day-365 bleed, and a raw day-366 bleed.
+     Give one person an intervening raw GI code absent from canonical
+     follow-up to show outcome staging uses the prepared dates. Include
+     death and end-of-observation censoring, a bleed on the same day as
+     death (including a one-day follow-up), and day-0 death and observation
+     end. Assert ingested and retained identities, status, event offsets,
+     `timeAtRisk`, `survivalTime`, and counts by arm.
+  2. **Observation spells.** Include overlapping periods that both cover
+     index and a different participant with adjacent periods straddling
+     index/follow-up, with a canonical event after the first raw period
+     ends. Duplicated raw periods and nested intervals should not add
+     rows or split the merged spell. Check gaps are not bridged and a
+     canonical observation end outside the true covering spell fails.
+  3. **Identity and covariates.** Include two `BIGINT` subjects above `2^53`
+     with distinct ages and different outcome or ulcer status. Check
+     exact `personId` strings in the collected cohorts, unique `rowId`,
+     and age/ulcer values joined via `rowId`. Include an index-day or
+     pre-index GI record without turning it into an outcome or exclusion.
+  4. **Edge cases and failures.** Check zero events, a single populated arm,
+     and no positive-risk rows with the expected empty output types.
+     Reject a missing or duplicated canonical row, wrong prepared arm or
+     end date, event outside its window, and a staged name collision.
+  5. **Ownership.** Run with a read-only source fixture. Check source bytes
+     and table list before and after success and intentional callback
+     error. Capture the live data in a test closure to verify it is closed
+     after callback exit. Compare Task 005's `dag-baseline-covariates-*`
+     scratch directories under `tempdir()` before and after each call, and
+     verify that the source contains no staged schema or endpoint table.
+
+## Data Flow
+
+```text
+Task 005: private DB + DAG covariate settings
+  → canonical follow-up validation and shared observation-spell merge
+  → private CohortMethod CDM views/tables + first recorded GI-bleed cohort
+  → CohortMethodData with exact prepared entries and study row IDs
+  → positive-risk population + subject-level parity and attrition audit
+  → callback receives live data and original population
+  → close CohortMethodData and remove private database
+```
+
+## Verified Package Behavior and Reference Run
+
+- In pinned CohortMethod, `sql/CreateOrCountCohorts.sql` assembles exposure
+  rows with a mandatory observation-period join, and `sql/GetOutcomes.sql`
+  filters outcome dates using those derived bounds. `sql/GetCohorts.sql`
+  casts OMOP person IDs to character; CohortMethod's generated `rowId` is the
+  link to outcomes and covariates. `createStudyPopulation()` drops
+  `personId` from the constructed population and clips `riskEnd` at the
+  observation end. Neutralizing date/washout/sampling filters alone does not
+  address the observation-period join.
+- A scratch-copy integration probe ran the actual CohortMethod extraction
+  and population functions against `gp-50000-20261217`, with the isolated
+  CDM schema and the settings above. All 5,731 entries and all 43 endpoint
+  dates were ingested. Two celecoxib entries ended observation on index day;
+  one comparator entry died on index day. No bleed or prior-bleed entry was
+  lost to this exclusion. Each retained row's event/censoring time matched
+  the prepared dates in the probe.
+
+  | Arm | Ingested | Zero risk days | At risk | Bleeds | Prior GI bleed retained |
+  |---|---:|---:|---:|---:|---:|
+  | Celecoxib | 2,914 | 2 | 2,912 | 26 | 22 |
+  | Pooled non-selective NSAIDs | 2,817 | 1 | 2,816 | 17 | 11 |
+
+- Ingested age rows were 2,914 and 2,817, with 186 and 71 ulcer positives,
+  respectively. A separate probe confirmed that one populated arm with an
+  empty endpoint table and only day-0 ends yields an empty risk population
+  with explicit attrition rather than an ingestion error. These are
+  verification references, not hardcoded input constraints.
+
+## Execution Checklist
+
+1. [ ] Extract the shared observation-spell helper and keep the generator
+   using it at the existing point in cohort generation.
+2. [ ] Implement staging on Task 005's private connection, including
+   canonical parity checks, the isolated CohortMethod CDM schema, and the
+   point-event outcome table.
+3. [ ] Implement the CohortMethod calls, typed callback payload, and cleanup;
+   verify stage disconnect occurs before ingestion.
+4. [ ] Implement per-subject ingestion, outcome, population, and sparse
+   covariate audits using exact identities and the same study row IDs.
+5. [ ] Add and run `Rscript tests/check-nsaid-study-population.R` with
+   table-driven boundary and failure cases.
+6. [ ] Run `Rscript tests/check-simulated-cohorts.R` and
+   `Rscript tests/check-dag-baseline-covariates.R`.
+7. [ ] When the existing 50,000-person DB is available, run the implemented
+   wrapper and reconcile arm counts, the three zero-time rows, the 43
+   events, and exact case/censor dates against the references above.

@@ -1,0 +1,252 @@
+---
+title: "Code implementation plan: report the DAG-adjusted Cox analysis in the abstract"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Update [the abstract](../../abstract.qmd) to show how the simplified clinical
+DAG's saved adjustment set leads to two measured baseline covariates and a
+direct CohortMethod Cox fit. Report the adjusted and crude cause-specific
+hazard ratios for **first recorded gastrointestinal (GI) bleeding** from the
+verified 50,000-person simulation. Explain that the simulator-informed DAG
+leaves a backdoor path open with OMOP data alone, so the estimate demonstrates
+the workflow without establishing identification of the true causal effect.
+
+## Assumptions
+
+- The abstract reports a fixed, verified simulation run:
+  `simulation-output/gp-50000-20261217/omopsim.duckdb`. Use one concise Results
+  paragraph as the source of the published numbers. Reproduce the analysis
+  separately with the existing CLI or the displayed R example. The example
+  is shown without execution so both document formats render without the
+  gitignored database. No Quarto parameters, result caches, or new report
+  artifacts are needed.
+- The displayed clinical DAG and Capr binding snippets remain illustrations.
+  The fitted workflow uses the separate bound study graph from
+  `build_review_causal_graph()` and prepared cohort tables. The current
+  illustration and the study graph need not have identical labels or
+  availability markings.
+- Work from the current `abstract.qmd`, including its uncommitted Background
+  edits. Keep the existing authors, formats, display DAG, Capr chunks, and
+  report/reference links. Task 008 edits the manuscript and adds one example;
+  it does not change the analysis or the simulation configuration.
+
+## Language and Stack
+
+- **Document:** Quarto with the existing HTML and Typst formats, CSS, and
+  Typst template.
+- **Analysis dependencies:** Existing project `renv` packages and sourceable
+  R modules from [Task 005](005-dag-baseline-covariates.qmd),
+  [Task 006](006-cohortmethod-study-population.qmd), and
+  [Task 007](007-nsaid-outcome-models.qmd). No new dependencies.
+- **Style:** Short abstract paragraphs, standard HR/CI notation, and a
+  sourceable R example using the existing project function and argument
+  names. Preserve formatting outside the edited passages.
+
+## File Layout
+
+```text
+abstract.qmd    (modify)
+```
+
+The example reuses `scripts/generate_simulated_cohorts.R`,
+`scripts/review-causal-graph-generation.R`, `R/dag_baseline_covariates.R`,
+`R/nsaid_study_population.R`, and `R/nsaid_outcome_models.R`. The existing
+`scripts/fit-nsaid-outcome-models.R` is the command-line reproduction path.
+
+## Module Specs
+
+### `abstract.qmd` — Modify
+
+**Responsibility:** Explain and report the existing analysis, including the
+measurement and identification limits, and provide a runnable example that is
+independent of rendering the document.
+
+#### Methods
+
+Keep the opening description of CausalGraph and replace the study-methods
+paragraph with two compact paragraphs covering these points in order:
+
+1. **Study and endpoint.** In a 50,000-person simulated general-practice OMOP
+   database generated with [omopsim] through [omopsimR], compare eligible
+   adult osteoarthritis initiators of celecoxib with initiators of pooled
+   diclofenac, naproxen, and ibuprofen. The clinical question concerns true GI
+   bleeding, with death before bleeding a competing event. The fitted
+   analysis uses the first **recorded** GI bleed on days 1–365 after the
+   recorded eligible initiation. Follow-up ends at death, end of observation,
+   or day 365, whichever comes first. People with prior GI bleeding are
+   eligible. Replace the stale 10,000-person description of this analysis;
+   the default simulator configuration does not define the reported run size.
+2. **Saved set to fit.** Name the simplified DAG's saved baseline backdoor
+   set: age at initiation and recorded prior peptic ulcer disease. Describe
+   age as the index calendar year minus the bound birth year, and ulcer as
+   any dated event from the bound Capr cohort on days −365 through −1.
+   The workflow links those measurements to the prepared eligible cohorts
+   and recorded follow-up. It fits an unpenalized cause-specific Cox model
+   in [CohortMethod] with treatment and those two covariates, alongside a
+   treatment-only reference on the same population. There is no propensity
+   score. Preserve the comparison of exact simulator variables versus
+   OMOP-available measurements in the separate simulator-informed DAG.
+
+Keep implementation identifiers, schema names, and repeated binding examples
+in the workflow subsection below. No new links are required for Methods.
+
+#### Results
+
+Retain the two graph findings: the simplified graph's baseline backdoor set
+and the fact that its optimal set also contains follow-up PPI use; the
+simulator-informed graph's unmeasured common cause leaves a backdoor path
+open with OMOP data alone. Preserve the note that the simulator-specific
+candidate PPI/GI-bleed phenotypes lack clinical validation.
+
+Insert one paragraph for the fitted analysis after the graph findings:
+
+> Of 5,731 eligible initiators, 5,728 contributed post-index time at risk.
+> Three initiators had no follow-up after the index day. There were 26 first
+> recorded GI bleeds among 2,912 celecoxib initiators and 17 among 2,816 pooled
+> comparator initiators. The DAG-adjusted cause-specific hazard ratio for
+> celecoxib versus the pooled comparator was 1.16 (95% profile-likelihood
+> CI 0.62–2.22). The crude hazard ratio on the same population was 1.50
+> (95% CI 0.82–2.82).
+
+Use the numbers once in Results. If detailing the zero-time rows, the two
+celecoxib initiators ended observation on index day and the one comparator
+initiator died on index day. All 43 recorded bleeds were retained. Do not
+interpret the result as a 365-day risk contrast or use the event counts to
+compute the Cox HR.
+
+#### Conclusions
+
+Preserve the contribution of linking adjustment variables with their
+phenotype definitions. Replace the prospective CohortMethod language and
+the statement that no treatment effect was estimated. Say that the worked
+example produces a **DAG-adjusted estimate for recorded GI bleeding** from
+the saved set and bound phenotypes. State that the open backdoor path in the
+simulator-informed DAG means these OMOP data and this adjustment do not
+establish that the true causal effect is identified. Keep clinical
+validation of the candidate phenotypes as future work.
+
+#### `### From saved adjustment set to fitted model` — Append under Illustrative code and DAG
+
+Place the subsection after the existing exposure-binding caveat and report
+link, before the link definitions. Explain that the snippets above
+illustrate measurement definitions; the fitted workflow uses the saved
+baseline set in `build_review_causal_graph()`, plus the already-prepared
+`results.cohort` and `results.nsaid_follow_up`. The modeled exposure and
+outcome are based on recorded dates. The active `yearOfBirth` and
+`ulcerStarts` bindings supply only the two baseline covariates. PPI use
+during follow-up is outside that baseline set.
+
+Add a single visible R chunk, `cohortmethod-workflow`, with `#| eval: false`.
+Show the following calls in sequence. Do not put fresh DAG construction,
+phenotype-generation SQL, eligibility logic, or model settings in the chunk.
+
+```{r}
+#| label: cohortmethod-workflow
+#| eval: false
+for (path in c(
+  "scripts/generate_simulated_cohorts.R",
+  "scripts/review-causal-graph-generation.R",
+  "R/dag_baseline_covariates.R",
+  "R/nsaid_study_population.R",
+  "R/nsaid_outcome_models.R"
+)) {
+  source(path)
+}
+
+analysis_graph <- build_review_causal_graph()
+baseline <- resolve_dag_baseline_covariates(graph = analysis_graph)
+baseline$covariate_map[, c("node", "alias", "covariate_id", "start_day", "end_day")]
+
+result <- with_nsaid_study_population(
+  graph = analysis_graph,
+  db_path = "simulation-output/gp-50000-20261217/omopsim.duckdb",
+  run = fit_nsaid_outcome_models
+)
+result$estimates
+```
+
+**Interface:** `analysis_graph` is the bound `CausalGraph` object.
+`baseline$covariate_map` is a two-row data frame showing the saved nodes,
+active aliases, IDs, and ulcer window. Displaying it is a teaching step;
+the wrapper resolves the same saved set internally. The wrapper receives
+the verified `db_path` (`character(1)`) and uses
+`fit_nsaid_outcome_models` as its live-data callback. It returns materialized
+`estimates` and `arm_summary` data frames. `estimates` contains adjusted
+and crude rows with unrounded HRs, bounds, and arm counts.
+
+**Reproduction:** After the chunk, identify `gp-50000-20261217` as the
+50,000-person run behind the Results and include the following project-root
+command:
+
+```sh
+Rscript scripts/fit-nsaid-outcome-models.R \
+  simulation-output/gp-50000-20261217/omopsim.duckdb
+```
+
+Explain that reproducing the fit requires the prepared database. The source
+database is read from the project path and the fitting workflow uses the
+existing private-copy lifecycle. Document rendering only displays the
+example and published results.
+
+## Data Flow
+
+```text
+Saved backdoor set in the bound analysis graph
+  → active age and prior-ulcer bindings → baseline covariate settings
+  → prepared cohort and recorded follow-up → Task 006 study population
+  → Task 007 adjusted and crude Cox models
+  → verified HRs, confidence intervals, and event counts
+  → abstract Results and reproducible, non-evaluated example
+```
+
+## Verification
+
+1. **Render the final source in isolation.** Copy `abstract.qmd`,
+   `abstract.css`, and `typst-template.typ` to a new directory under
+   `/tmp/opencode` with no `simulation-output/` directory and no analysis
+   scripts. Make the current project's restored R library available through
+   `R_LIBS` (capture `.libPaths()[1L]` via `Rscript` from the project root).
+   From that directory run `quarto render abstract.qmd --to html` and
+   `quarto render abstract.qmd --to typst`. Check both resulting files
+   have the DAG and visible workflow code and contain the updated claims,
+   counts, and intervals. Inspect the PDF for clipped code or text; keep
+   rendered output in the scratch directory. The old abstract already
+   rendered in both formats in a scratch copy; Quarto emitted the existing
+   headless PNG-device warning without failing.
+2. **Reconcile the published numbers.** When the 50,000-person DB is
+   available, run the reproduction command from the project root. Compare
+   unrounded values to the verified [Task 007 reference](007-nsaid-outcome-models.qmd):
+
+   | Model | HR | Lower CI | Upper CI | Events / at risk (celecoxib; comparator) |
+   |---|---:|---:|---:|---|
+   | Adjusted | 1.1623946541 | 0.6237144169 | 2.2193439878 | 26 / 2,912; 17 / 2,816 |
+   | Crude | 1.5010370719 | 0.8213064027 | 2.8171229716 | 26 / 2,912; 17 / 2,816 |
+
+   Reconcile the printed rounded values with Results, and check the
+   shown R chunk uses the same source modules, library, and DB path
+   as the command. Do not substitute values from another run if the
+   reference database is unavailable.
+3. **Review the document diff.** Keep the user's pre-existing Background
+   changes and the existing display/binding blocks. Confirm the paper
+   distinguishes true and recorded GI bleeding, the crude and adjusted
+   models use the same risk population, and the open-backdoor caveat
+   remains explicit. Check there is no stale claim about fitting the
+   10,000-person run or estimating no effect.
+
+## Execution Checklist
+
+1. [ ] Update the Methods study paragraphs and remove the stale 10,000-person
+   analysis description while preserving the graph/measurement comparison.
+2. [ ] Add the verified cohort counts and HRs with CIs to Results and
+   revise Conclusions with the recorded-outcome and identification wording.
+3. [ ] Append the workflow subsection, non-evaluated R example, and CLI
+   reproduction command under the existing illustrative material.
+4. [ ] Verify HTML and Typst/PDF from a scratch copy without a simulation DB.
+5. [ ] Reconcile the manuscript with the existing 50k CLI output when
+   available, and review the diff for scope and preservation of user edits.

@@ -904,6 +904,70 @@ validate_follow_up_rows <- function(con, table_name) {
   invisible(TRUE)
 }
 
+create_observation_spells <- function(con) {
+  if (!inherits(con, "DBIConnection") || !DBI::dbIsValid(con)) {
+    stop_with("create_observation_spells() requires an open DuckDB connection.")
+  }
+  DBI::dbExecute(
+    con,
+    "
+    CREATE OR REPLACE TEMP TABLE observation_spells AS
+    WITH distinct_intervals AS (
+      SELECT DISTINCT
+        person_id,
+        observation_period_start_date AS start_date,
+        observation_period_end_date AS end_date
+      FROM main.observation_period
+    ),
+    ordered AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        MAX(end_date) OVER (
+          PARTITION BY person_id
+          ORDER BY start_date, end_date
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS previous_max_end_date
+      FROM distinct_intervals
+    ),
+    marked AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        CASE
+          WHEN previous_max_end_date IS NULL
+            OR date_diff('day', previous_max_end_date, start_date) > 1
+            THEN 1
+          ELSE 0
+        END AS starts_new_spell
+      FROM ordered
+    ),
+    numbered AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        SUM(starts_new_spell) OVER (
+          PARTITION BY person_id
+          ORDER BY start_date, end_date
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS spell_number
+      FROM marked
+    )
+    SELECT
+      person_id,
+      spell_number,
+      MIN(start_date) AS spell_start_date,
+      MAX(end_date) AS spell_end_date
+    FROM numbered
+    GROUP BY person_id, spell_number
+    "
+  )
+  invisible(NULL)
+}
+
 build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
   if (!inherits(con, "DBIConnection") || !DBI::dbIsValid(con)) {
     stop_with("build_recorded_cohorts() requires an open DuckDB connection.")
@@ -1226,58 +1290,7 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
     )
   }
 
-  DBI::dbExecute(
-    con,
-    "
-    CREATE OR REPLACE TEMP TABLE observation_spells AS
-    WITH ordered AS (
-      SELECT
-        person_id,
-        observation_period_start_date AS start_date,
-        observation_period_end_date AS end_date,
-        MAX(observation_period_end_date) OVER (
-          PARTITION BY person_id
-          ORDER BY
-            observation_period_start_date,
-            observation_period_end_date
-          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-        ) AS previous_max_end_date
-      FROM main.observation_period
-    ),
-    marked AS (
-      SELECT
-        person_id,
-        start_date,
-        end_date,
-        CASE
-          WHEN previous_max_end_date IS NULL
-            OR date_diff('day', previous_max_end_date, start_date) > 1
-            THEN 1
-          ELSE 0
-        END AS starts_new_spell
-      FROM ordered
-    ),
-    numbered AS (
-      SELECT
-        person_id,
-        start_date,
-        end_date,
-        SUM(starts_new_spell) OVER (
-          PARTITION BY person_id
-          ORDER BY start_date, end_date
-          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS spell_number
-      FROM marked
-    )
-    SELECT
-      person_id,
-      spell_number,
-      MIN(start_date) AS spell_start_date,
-      MAX(end_date) AS spell_end_date
-    FROM numbered
-    GROUP BY person_id, spell_number
-    "
-  )
+  create_observation_spells(con)
 
   DBI::dbExecute(
     con,

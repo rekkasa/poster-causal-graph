@@ -1,0 +1,327 @@
+---
+title: "Code implementation plan: derive DAG baseline covariates"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Use the saved backdoor adjustment set and active phenotype bindings of the
+simplified NSAID safety DAG to configure exactly two baseline covariates for
+CohortMethod: age at initiation and prior recorded peptic ulcer. Reuse the
+prepared celecoxib and pooled non-selective NSAID indices in `results.cohort`.
+Materialize only the selected Capr ulcer cohort in a private DuckDB copy and
+give CohortMethod the two FeatureExtraction settings so it can extract
+covariates using its own study row IDs.
+
+This task ends at the extractor handoff and its verification. The recorded
+GI-bleed outcome, follow-up, direct outcome model, and abstract results belong
+to later tasks.
+
+## Assumptions
+
+- The adapter serves this study. It supports the saved backdoor set for
+  `NSAID initiation choice` → `GI bleed within 365 days`, with a year-of-birth
+  binding for age and a dated Capr event binding for ulcer. A changed set or an
+  unsupported active binding requires an explicit extraction rule.
+- Age is calendar year at the index minus the bound `year_of_birth`. The
+  simulated study's existing elapsed-days age remains the eligibility measure.
+  An eligible subject without one usable birth year is an input error.
+- A Capr alternative may replace `ulcerStarts` on the same node. It must
+  materialize point events. FeatureExtraction's binary cohort extractor tests
+  interval overlap; point events make that predicate equivalent to episode
+  start in the window. An alternative that emits non-point intervals fails
+  rather than silently changing the meaning of the covariate.
+- The caller supplies a closed, checkpointed simulation database. It may
+  use the private working database during a synchronous callback; no writable
+  mode for the source database or persisted covariate archive is needed.
+
+## Language and Stack
+
+- **Language:** R 4.6.1, from the project `renv` environment.
+- **Packages:** `CausalGraph` 0.1.0, `Capr`, `CirceR`, `CohortGenerator`
+  1.1.1, `DatabaseConnector` 8.0.0, DuckDB, and `FeatureExtraction` 3.15.0;
+  `CohortMethod` 6.0.3 checks the settings handoff. Use the existing Java
+  runtime for Circe compilation. No new packages are needed.
+- **Style:** Match the project's sourceable R files and standalone checks:
+  snake_case, explicit package qualification, base data frames, and
+  `stop(..., call. = FALSE)` with contextual messages.
+
+## File Layout
+
+```text
+R/
+└── dag_baseline_covariates.R       (new)
+tests/
+└── check-dag-baseline-covariates.R (new)
+```
+
+Reuse `build_review_causal_graph()` from
+[`scripts/review-causal-graph-generation.R`](../../scripts/review-causal-graph-generation.R).
+The caller supplies that graph to the module. Neither sourcing the module nor
+sourcing the existing graph builder should open a database or generate data.
+
+## Module Specs
+
+### `R/dag_baseline_covariates.R` — New
+
+**Responsibility:** Resolve the saved adjustment nodes and their bindings,
+stage the ulcer phenotype, and supply ready-to-use extraction settings and
+their node-to-ID mapping.
+
+#### `resolve_dag_baseline_covariates(graph)`
+
+- **Argument:** `graph` (`CausalGraph` R6 object).
+- **Returns:** `list(covariate_map = <data.frame>, ulcer_json = <character(1)>)`.
+  The map has two rows, age then ulcer:
+
+  | Column | R type | Age | Prior ulcer |
+  |---|---|---|---|
+  | `node` | character | `Age at initiation` | `Recorded prior peptic ulcer disease` |
+  | `alias` | character | Active alias, initially `yearOfBirth` | Active alias, initially `ulcerStarts` |
+  | `binding_type` | character | `demographics` | `capr` |
+  | `source_column` | character | `year_of_birth` | `NA_character_` |
+  | `binding_sha256` | character | `NA_character_` | Hash recorded with the active JSON |
+  | `analysis_id` | integer | `2L` | `990L` |
+  | `covariate_id` | integer | `1002L` | `1990L` |
+  | `source_cohort_id` | integer | `NA_integer_` | `1L` |
+  | `start_day` | integer | `NA_integer_` | `-365L` |
+  | `end_day` | integer | `NA_integer_` | `-1L` |
+  | `value_type` | character | `continuous` | `binary` |
+
+- **Errors:** Report the study pair if the saved set is missing or is not the
+  supported backdoor set. Report the node and alias for missing, invalid, or
+  unsupported bindings. Do not recover with a newly computed adjustment set
+  or a default alias.
+- **Pseudocode:**
+
+  ```text
+  1. Confirm the graph has the expected exposure and outcome roles.
+  2. Read graph$adjustmentSets()[["NSAID initiation choice__GI bleed within 365 days"]].
+     Require the stored backdoor index 3L and exactly the two distinct
+     supported nodes. The saved set determines which bindings are read.
+  3. For each node, read graph$bindings()[[node]]$active and use that key in
+     alternatives. Require a present, nonempty alias and alternative.
+  4. Require the age alternative to have type demographics and column
+     year_of_birth. Require the ulcer alternative to have type capr and
+     nonempty embedded Circe JSON. Check the stored hash against the SHA-256
+     of the UTF-8 bytes of the exact JSON; use openssl already in renv.
+  5. Build the map from the resolved bindings and the two measurement rules.
+     Return it with the original ulcer JSON. Neither bind the graph again nor
+     embed an ulcer concept ID in production code.
+  ```
+
+#### `materialize_dag_ulcer_events(connection, ulcer_json, ulcer_spec)`
+
+Internal helper.
+
+- **Arguments:** `connection` (open `DatabaseConnector` DuckDB connection
+  to the private copy); `ulcer_json` (`character(1)`); `ulcer_spec` (the
+  one-row Capr slice of `covariate_map`).
+- **Returns:** `invisible(NULL)` after creating and checking
+  `results.dag_ulcer_events` and its CohortGenerator companion tables.
+- **Errors:** Abort for a table collision, JSON or SQL compilation failure,
+  incomplete generation, or rows that violate the point-event contract.
+  Include the phenotype node and active alias in generation errors.
+- **Pseudocode:**
+
+  ```text
+  1. Parse the active JSON with CirceR::cohortExpressionFromJson(expressionJson).
+     Compile with CirceR::buildCohortQuery(expression, options), passing
+     CirceR::createGenerateOptions(generateStats = FALSE).
+  2. Build a single-row cohort definition data frame with numeric cohortId 1,
+     character cohortName from the active alias, character sql (newline-
+     joined query), and character json (the original binding).
+  3. Call CohortGenerator::getCohortTableNames(cohortTable = "dag_ulcer_events").
+     Compare the distinct names it returns with the tables/views in the
+     results schema, case-insensitively. Refuse collisions before creating
+     any tables.
+  4. Call CohortGenerator::createCohortTables() for results, then
+     CohortGenerator::generateCohortSet() on the same connection, with main
+     as cdmDatabaseSchema, results as cohortDatabaseSchema, the returned
+     cohortTableNames and the one-row cohortDefinitionSet, and stopOnError = TRUE.
+  5. Require one status row for cohortId 1 with generationStatus "COMPLETE".
+     Verify that the output contains only cohort ID 1, nonnull subject and
+     dates, and start date equal to end date. Zero output rows are valid.
+  ```
+
+Use the public CirceR and CohortGenerator calls here. The installed
+`CausalGraph::executeCausalGraphPhenotypes()` requires exposure and outcome
+roles even with `allowIncomplete = TRUE`; on the full graph its scopes also
+select other nodes. Direct generation from the active binding's saved JSON
+isolates the one required phenotype.
+
+#### `with_dag_baseline_covariates(graph, db_path, run)`
+
+- **Arguments:**
+  - `graph` (`CausalGraph`): prepared simplified DAG.
+  - `db_path` (`character(1)`): input DuckDB path containing `main` and
+    `results`; path must be a readable regular file.
+  - `run` (`function`): synchronous callback accepting one `baseline` list.
+- **Callback input:** `baseline` is a named list with exactly:
+  - `connection_details` (`DatabaseConnector` `ConnectionDetails`): refers to
+    the private DuckDB copy.
+  - `covariate_settings` (named `list` of two `covariateSettings` objects):
+    `age` and `prior_ulcer`, as constructed below.
+  - `covariate_map` (`data.frame`): the two-row mapping above.
+- **Returns:** The callback's result, independent of the working DB's
+  lifetime. The callback owns any connection it opens and must close it
+  before returning. It can return in-memory results or a materialized
+  FeatureExtraction result with its own lifetime, but must not return a
+  live connection or lazy results referencing the scratch DB.
+- **Errors:** Fail before invoking `run` if the graph, file, study indices,
+  age source, or ulcer generation is invalid. Add a useful schema/table
+  message when an expected input is missing. Propagate callback errors after
+  cleanup.
+- **Pseudocode:**
+
+  ```text
+  1. Resolve the graph. Validate run and the source path; reject an adjacent
+     .wal before copying. Use a uniquely named private temp directory and
+     register cleanup immediately. Copy the closed DB without copying its
+     permissions, so a readable source can remain read-only.
+  2. Build DatabaseConnector connection details for the copy (dbms = "duckdb",
+     server = working_db_path). In a local scope, connect once, register
+     disconnect on exit, and validate results.cohort and main.person.
+     Require at least one prepared row, only arm IDs 1 and/or 2, one entry
+     per subject across arms, nonnull IDs and dates, and end >= start.
+     Require exactly one main.person match with a nonnull birth year and
+     positive index-year age for each subject. Validate against the stored
+     indices; never rewrite them, derive a new population, or read the
+     precomputed history flags from results.nsaid_follow_up.
+  3. On that same connection, call materialize_dag_ulcer_events(). Close the
+     connection before passing control to run.
+  4. Construct the settings using only:
+       age: createCovariateSettings(useDemographicsAge = TRUE)
+       prior_ulcer: createCohortBasedCovariateSettings(
+         analysisId = 990L, covariateCohortDatabaseSchema = "results",
+         covariateCohortTable = "dag_ulcer_events",
+         covariateCohorts = data.frame(cohortId = 1L, cohortName = active alias),
+         valueType = "binary", startDay = -365L, endDay = -1L)
+     Take the IDs, alias, and window from the resolved map. Supply the
+     ulcer schema and table explicitly.
+  5. Call run(baseline) and return its result. Remove the private directory,
+     DB, and any WAL on both success and error.
+  ```
+
+`covariate_map` is a configuration record, including when a feature has zero
+prevalence. FeatureExtraction emits an ulcer row of value `1` for each
+qualifying study row and no row otherwise. A zero-prevalence ulcer cohort
+can be absent from `covariateRef` while its `analysisRef` row remains. A
+missing age row is not a sparse ulcer zero.
+
+The downstream caller passes `baseline$covariate_settings` as
+`covariateSettings` to `CohortMethod::createGetDbCohortMethodDataArgs()`, and
+uses the provided connection details with `getDbCohortMethodData()`. The
+latter extracts against its temporary cohort table with `rowIdField =
+"row_id"`. An offline extraction keyed by `subject_id` must not be inserted
+into those data. Task 006 will verify that CohortMethod retains the intended
+indices; this task leaves `results.cohort` intact and does not apply
+CohortMethod's new-user or follow-up filters.
+
+### `tests/check-dag-baseline-covariates.R` — New
+
+**Responsibility:** Verify graph resolution, generation, and extractor handoff
+with a file-backed synthetic DuckDB. Source the existing graph builder and
+the new module from the project root. Use the standalone assertion style in
+[`tests/check-causal-graph-generation.R`](../../tests/check-causal-graph-generation.R).
+Follow that file's OMOP fixture schema for the Circe compilation tables, with
+valid observation periods covering the entire fixture history.
+
+#### `run_dag_baseline_covariate_checks()`
+
+- **Arguments:** None.
+- **Returns:** `invisible(TRUE)` when all checks pass; stops with a specific
+  assertion message on failure.
+- **Checks:**
+  1. **Resolution.** Verify the two map rows, active aliases, IDs, JSON
+     provenance, and ulcer window. Reject missing or changed adjustment
+     sets, missing bindings, unsupported demographics, and malformed
+     embedded definitions. Keep unrelated bindings on the graph.
+  2. **Dates and deduplication.** Put study subjects from both arms in
+     `results.cohort`. Include ulcer diagnoses at offsets `-366`, `-365`,
+     `-1`, `0`, and `+1` relative to the respective subject's index. Give one
+     subject two qualifying events. Only `-365` and `-1` are qualifying
+     boundaries; any subject with one or more in-window episodes has one
+     sparse ulcer row of value `1`. Include a subject indexed on a leap
+     date and build all fixture dates by subtracting day offsets.
+  3. **Active alternative.** Bind a second valid point-event Capr phenotype
+     for a fixture concept with a different set of qualifying subjects.
+     Set it active with `CausalGraph::setActiveBinding()`. Verify that the
+     generated episode rows and extracted positives change, the manifest
+     alias changes, covariate ID `1990L` is stable, and the original graph and
+     unrelated bindings do not leak into generation.
+  4. **CohortMethod-shaped extraction.** Inside the callback, accept the
+     settings through `createGetDbCohortMethodDataArgs()`. Build a temp
+     `#dag_index` from the exact stored index rows with unique `row_id`s
+     deliberately different from `subject_id`. Use
+     `DatabaseConnector::renderTranslateExecuteSql()` for the temp-table SQL
+     so SQL Server-style `#` names are translated to DuckDB. Call
+     `FeatureExtraction::getDbCovariateData()` with `cohortTable =
+     "#dag_index"`, `cohortTableIsTemp = TRUE`, `rowIdField = "row_id"`,
+     `cdmDatabaseSchema = "main"`, `aggregated = FALSE`, and the provided
+     settings. Assert index and arm parity against `results.cohort`, only
+     the two planned IDs, one correct calendar-year age per index, distinct
+     `(rowId, covariateId)` pairs, and the expected ulcer rows. Close the
+     `CovariateData` with `Andromeda::close()` and disconnect. This check
+     requires neither an outcome table nor a model.
+  5. **Zero and invalid inputs.** Check zero ulcer rows and a nonempty
+     eligible population; require no ulcer values, a retained map entry,
+     and valid age data. Check a single populated arm. Reject an empty
+     index table, duplicate or wrong-arm rows, missing age source on a
+     selected person, and an alternative materializing a non-point event.
+  6. **Ownership.** Verify on success and a deliberately failing callback
+     that the private DB is removed. Use a temporary fixture to compare
+     source contents before and after; confirm the source contains no
+     `dag_ulcer_events` or companion tables.
+
+## Data Flow
+
+```text
+study DAG and saved backdoor set
+    → active bindings + covariate map
+    → one Capr ulcer cohort in a private copy of the prepared study DB
+    → age-only and ulcer-only FeatureExtraction settings
+    → per-index covariates keyed by the consumer's row ID
+```
+
+## Verified Package Behavior
+
+- `FeatureExtraction/sql/sql_server/DemographicsAge.sql` computes
+  `YEAR(cohort_start_date) - year_of_birth`. Its prespecified analysis ID
+  `2` yields covariate ID `1002`.
+- `FeatureExtraction/sql/sql_server/CohortBasedBinaryCovariates.sql` uses
+  inclusive overlap, deduplicates qualifying episodes by row, and computes
+  `1000 * source_cohort_id + analysis_id`. ID `990` is unreserved in the
+  installed FeatureExtraction presets; with ulcer cohort ID `1` the
+  covariate ID is `1990`.
+- A scratch-copy run on the existing 50,000-person simulation generated
+  13,362 point ulcer episodes. With a separate `row_id` in a temporary cohort
+  table, FeatureExtraction returned 2,914 age values and 186 positive ulcer
+  flags for celecoxib, and 2,817 age values and 71 positive flags for the
+  comparator. A separate probe with the ulcer table empty returned age
+  values and the ulcer analysis metadata, with no ulcer value or
+  `covariateRef` row. These are integration references for the existing run,
+  rather than input requirements for future simulations or alternative bindings.
+
+## Execution Checklist
+
+1. [ ] Add the sourceable module and implement saved-set and active-binding
+   resolution with the typed mapping above.
+2. [ ] Implement one-phenotype Circe compilation and scratch-table generation,
+   including the freshness, completion, and point-event checks.
+3. [ ] Implement the private DB lifecycle and prepared-index/birth-year
+   checks. Construct the two FeatureExtraction settings and expose them through
+   the callback.
+4. [ ] Add the synthetic DuckDB fixture and checks for date boundaries,
+   repeated events, active-alias switching, and fail-closed behavior.
+5. [ ] Verify extraction with separate study row IDs, zero prevalence, and
+   success/error scratch cleanup.
+6. [ ] Run `Rscript tests/check-dag-baseline-covariates.R` and
+   `Rscript tests/check-causal-graph-generation.R`.
+7. [ ] If the existing 50,000-person database is available, repeat extraction
+   through the new callback and compare by arm with the verified counts above.
+   Record any differences with their cause before handing off to Task 006.
