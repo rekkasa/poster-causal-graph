@@ -1,0 +1,279 @@
+---
+title: "Code review and fix plan: review CausalGraph cohort generation"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Review & Fix Plan: `review-causal-graph-generation.R`
+
+## Overview
+
+This document reviews the implementation of
+[`.project/TASKS/004-review-causal-graph-generation.qmd`](004-review-causal-graph-generation.qmd)
+across `scripts/review-causal-graph-generation.R`,
+`tests/check-causal-graph-generation.R`, and `renv.lock`, and provides an
+actionable fix plan for the implementing agent.
+
+**Verdict: Changes required (1 critical bug, 2 medium bugs, 1 low robustness
+issue, and test-coverage gaps).**
+
+The overall architecture, CLI handling, `renv.lock` dependency pinning (no
+local paths, portable `Capr` v3.0.0 URL and pinned `CirceR` commit), and
+`CausalGraph::executeCausalGraphPhenotypes()` integration are sound. However, a
+critical `Capr` configuration bug silently truncates **all five** generated
+cohorts to at most one episode per patient (`ExpressionLimit = "First"`),
+producing `n_episodes == n_distinct_patients` across the entire 50,000-person
+diagnostics CSV and defeating the primary goal of measuring multi-episode
+cohorts.
+
+---
+
+## Findings
+
+### F1 (Critical): All five `Capr::cohort()` definitions omit `attrition = Capr::attrition(expressionLimit = "All")`, truncating every cohort to 1 episode per patient
+
+- **Location:** `scripts/review-causal-graph-generation.R`, lines 231–343
+  (`build_review_causal_graph()`).
+- **Cause:** Every `Capr::cohort()` call (`ulcer_cohort`, `gi_bleed_cohort`,
+  `celecoxib_cohort`, `non_selective_nsaid_cohort`, `ppi_cohort`) sets
+  `primaryCriteriaLimit = "All"` (and `qualifiedLimit = "All"` on the NSAID
+  cohorts) but omits the `attrition` argument (`attrition = NULL`). In `Capr`
+  3.0.0, omitting `attrition` emits `"ExpressionLimit": {"Type": "First"}` in
+  the compiled Circe JSON.
+- **Evidence:**
+  - Inspecting the compiled Circe JSON stored on `build_review_causal_graph()`
+    shows `Primary=All Qualified=All Expression=First` for all five bindings.
+  - In `simulation-output/gp-50000-20261217/causal_graph_cohort_diagnostics.csv`,
+    every cohort has `n_episodes == n_distinct_patients`:
+    - `ulcerStarts`: `4526` patients, `4526` episodes (source `main.condition_occurrence` has **13,362** records for 4,526 distinct persons).
+    - `giBleedStarts`: `1565` patients, `1565` episodes (source `main.condition_occurrence` has **2,714** records for 1,565 distinct persons).
+    - `celecoxibStarts`: `4220` patients, `4220` episodes.
+    - `nonSelectiveNsaidStarts`: `4059` patients, `4059` episodes.
+    - `ppiStarts`: `5676` patients, `5676` episodes (source `main.drug_exposure` has **49,139** records for 5,676 distinct persons).
+- **Impact:** CirceR's final `ExpressionLimit = "First"` step drops all
+  subsequent qualifying episodes for every patient. This contradicts both the
+  task goal (counting episodes separately from distinct patients) and
+  `report.qmd` (which states each definition requests all qualifying starts).
+  For the NSAID new-user components, it also discards any later washout-qualified
+  start.
+- **Required fix:**
+  - Add `attrition = Capr::attrition(expressionLimit = "All")` to all five
+    `Capr::cohort()` calls in `build_review_causal_graph()`.
+  - Also pass `qualifiedLimit = "All"` explicitly on `ulcer_cohort`,
+    `gi_bleed_cohort`, and `ppi_cohort` (even though `Capr` defaults it to
+    `"All"` when `additionalCriteria` is absent) so the multi-episode intent is
+    explicit and immune to upstream default changes.
+
+---
+
+### F2 (Medium): `summarise_generated_cohorts()` fails on valid zero-row partial executions because it checks table existence before checking `nrow(generation_result) == 0L`
+
+- **Location:** `scripts/review-causal-graph-generation.R`, lines 437–469
+  (`summarise_generated_cohorts()`).
+- **Cause:** Per `../CausalGraph/.project/overview.qmd`, when
+  `allowPartialPhenotypes = TRUE` and no executable cohorts remain,
+  `CausalGraph::executeCausalGraphPhenotypes()` returns a zero-row data frame
+  **without connecting to the database** — so `<results_schema>.<cohort_table>`
+  is never created. Currently, `summarise_generated_cohorts()` queries
+  `information_schema.tables` (lines 437–455) and aborts if the table does not
+  exist **before** the `if (nrow(generation_result) == 0L)` early return
+  (line 457).
+- **Impact:** Any valid zero-row partial generation crashes instead of returning
+  the zero-row 6-column diagnostics data frame.
+- **Required fix:**
+  - Move the `if (nrow(generation_result) == 0L)` early return **before** the
+    `information_schema.tables` existence check in
+    `summarise_generated_cohorts()`, keeping all input-argument validations
+    (`con`, `results_schema`, `cohort_table`, `generation_result` columns)
+    above it.
+
+---
+
+### F3 (Medium): Incomplete validation and silent coercion edge cases in `summarise_generated_cohorts()`
+
+- **Location:** `scripts/review-causal-graph-generation.R`, lines 433–538
+  (`summarise_generated_cohorts()`).
+- **Issues identified:**
+  1. **Fractional / non-integer `cohortId` truncation:** Line 433 checks
+     `anyDuplicated(generation_result$cohortId)` before coercion, and line 488
+     calls `as.integer(generation_result$cohortId)`. Fractional values such as
+     `c(1, 1.2)` pass `anyDuplicated()`, silently truncate to `c(1L, 1L)`, and
+     emit duplicate `cohort_id` rows. Non-numeric strings emit an uncaught
+     coercion warning before `anyNA()` catches them.
+  2. **`row_count` accepts `Inf` and negative numbers:** Lines 505–514 check
+     `expected_episodes != floor(expected_episodes)`, which is `FALSE` for both
+     `Inf` and `-1`, allowing non-finite or negative `row_count` values through
+     validation.
+  3. **Unexpected `cohort_definition_id` rows in SQL are silently ignored:**
+     Lines 487–503 left-join `counts` onto `cohort_id` using `match()`, silently
+     ignoring any `NULL` `cohort_definition_id` or extra `cohort_definition_id`
+     present in `<results_schema>.<cohort_table>` that is not in
+     `generation_result$cohortId`. Because `executeCausalGraphPhenotypes()`
+     requires a fresh destination table, any unexpected ID indicates a
+     corrupted or non-fresh table.
+  4. **Silent `NA` on integer overflow in count checks:** Lines 497–502 coerce
+     DuckDB `BIGINT` counts with `as.integer()` without checking for `NA` or
+     `> .Machine$integer.max`. If an overflow produced `NA_integer_`, line 527
+     (`which(n_distinct_patients < 0L | n_distinct_patients > n_episodes)`)
+     would drop `NA` instead of failing.
+- **Required fix:**
+  - Validate `generation_result$cohortId` as finite positive whole numbers
+    within integer range (rejecting `character`, `logical`, `NA`, `Inf`,
+    non-integers, `<= 0`, and `> .Machine$integer.max`), coerce to `integer`,
+    and run `anyDuplicated(cohort_id)` on the validated integer vector.
+  - Validate `generation_result$row_count` as finite nonnegative whole numbers
+    (`is.numeric`, `!anyNA`, `all(is.finite(...))`, `all(... >= 0)`,
+    `all(... == floor(...))`, `all(... <= .Machine$integer.max)`).
+  - After querying `counts`, assert that `counts$cohort_definition_id` has no
+    `NA` values and that `setdiff(count_ids, cohort_id)` is empty; abort with a
+    clear error naming the unexpected IDs if not.
+  - Check that `counts$n_distinct_patients` and `counts$n_episodes` are finite,
+    nonnegative, and `<= .Machine$integer.max` before `as.integer()`, and assert
+    `!anyNA(n_distinct_patients) && !anyNA(n_episodes)`.
+
+---
+
+### F4 (Low): Temporary DuckDB working-copy cleanup and uncheckpointed WAL handling in `run_causal_graph_generation_review()`
+
+- **Location:** `scripts/review-causal-graph-generation.R`, lines 717–776
+  (`run_causal_graph_generation_review()`).
+- **Issues identified:**
+  1. **Leaked partial temp file on copy failure:** `on.exit(unlink(...))` is
+     registered at line 767, *after* `file.copy()` (lines 722–754). If
+     `file.copy()` fails partway or aborts via its warning handler, the
+     partially written `temp_db_path` is left behind in `tempdir()`.
+  2. **Uncheckpointed sibling `.wal` file on source DB:** If
+     `paste0(normalized_db_path, ".wal")` exists alongside `db_path`,
+     `validation_con` reads the WAL, but `file.copy()` copies only
+     `normalized_db_path` and silently omits the WAL, risking silent data
+     divergence.
+- **Required fix:**
+  - When `isTRUE(use_temp_copy)`:
+    1. Check `file.exists(paste0(normalized_db_path, ".wal"))`; if `TRUE`,
+       abort with an actionable message instructing the user to checkpoint or
+       close active writers on `db_path` before copying.
+    2. Register `on.exit(unlink(c(temp_db_path, paste0(temp_db_path, ".wal")),
+       force = TRUE), add = TRUE)` immediately after `temp_db_path <-
+       tempfile(...)`, *before* calling `file.copy()`.
+
+---
+
+### F5 (Medium): Test-coverage gaps and top-level `on.exit()` in `tests/check-causal-graph-generation.R`
+
+- **Location:** `tests/check-causal-graph-generation.R`, lines 129–138 and
+  lines 336–510.
+- **Issues identified:**
+  1. **No Circe JSON limit assertions:** Lines 456–467 check only that
+     `alternative$json` is a non-empty string with a SHA-256 hash. They do not
+     parse the JSON to assert `PrimaryCriteria$PrimaryCriteriaLimit$Type ==
+     "All"`, `QualifiedLimit$Type == "All"`, and `ExpressionLimit$Type ==
+     "All"`, which allowed F1 to pass unnoticed.
+  2. **No tests for F2 / F3 edge cases:** Missing tests for zero-row
+     `generation_result` when the cohort table does not exist, fractional /
+     non-numeric `cohortId`, negative or `Inf` `row_count`, and unexpected extra
+     `cohort_definition_id` rows in the SQL cohort table.
+  3. **No tests for `run_causal_graph_generation_review()`:** Input validation
+     (missing `db_path`, `expected_persons` mismatch, directory `out_csv`,
+     uncheckpointed `.wal` detection) and `use_temp_copy = TRUE` source-DB
+     immutability / temp-file cleanup are completely untested.
+  4. **Top-level `on.exit()` no-op:** Lines 133–138 call `on.exit()` in the
+     top-level script frame, which does not execute on normal `Rscript` exit.
+- **Required fix:**
+  - Replace top-level `on.exit()` with explicit
+    `DBI::dbDisconnect(con, shutdown = TRUE)` (or wrap the fixture checks in a
+    function).
+  - Add JSON assertions in the `Capr` binding loop verifying
+    `PrimaryCriteria$PrimaryCriteriaLimit$Type == "All"`,
+    `QualifiedLimit$Type == "All"`, and `ExpressionLimit$Type == "All"` for all
+    five bindings.
+  - Add unit checks for F2 (zero-row `generation_result` with a nonexistent
+    cohort table succeeds and returns a 0-row typed data frame) and F3
+    (fractional `cohortId`, negative/`Inf` `row_count`, unexpected extra
+    `cohort_definition_id` in SQL all fail with informative errors).
+  - Add targeted checks for `run_causal_graph_generation_review()` input
+    validation (missing DB, `expected_persons` mismatch, `.wal` sibling
+    rejection) and, when `Capr`, `DatabaseConnector`, `CohortGenerator`, and
+    `CirceR` are installed, a small synthetic DuckDB end-to-end test verifying
+    that a patient with multiple events yields `n_episodes >
+    n_distinct_patients` and that `use_temp_copy = TRUE` does not create
+    `results.cg_review_cohort` in the source DuckDB file.
+
+---
+
+## Module Change Specs
+
+### `scripts/review-causal-graph-generation.R` — Modify
+
+1. **`build_review_causal_graph()`** (lines 231–343):
+   - Add `attrition = Capr::attrition(expressionLimit = "All")` to all five
+     `Capr::cohort()` calls (`ulcer_cohort`, `gi_bleed_cohort`,
+     `celecoxib_cohort`, `non_selective_nsaid_cohort`, `ppi_cohort`).
+   - Add `qualifiedLimit = "All"` explicitly to `Capr::entry()` in
+     `ulcer_cohort`, `gi_bleed_cohort`, and `ppi_cohort`.
+2. **`summarise_generated_cohorts()`** (lines 400–552):
+   - Validate `generation_result` columns first; if `nrow(generation_result) ==
+     0L`, return the typed 0-row `data.frame` immediately (before querying
+     `information_schema.tables`).
+   - Strictly validate `generation_result$cohortId` as finite positive whole
+     numbers `<= .Machine$integer.max`, coerce to `integer`, then check
+     `anyDuplicated(cohort_id)`.
+   - Strictly validate `generation_result$row_count` as finite nonnegative whole
+     numbers `<= .Machine$integer.max`.
+   - After querying SQL `counts`, reject any `NA` `cohort_definition_id`, any
+     `cohort_definition_id` not present in `cohort_id`, and any SQL count that
+     is `NA`, negative, non-finite, or `> .Machine$integer.max` before
+     `as.integer()` coercion.
+3. **`run_causal_graph_generation_review()`** (lines 717–776):
+   - When `isTRUE(use_temp_copy)`:
+     - Abort if `file.exists(paste0(normalized_db_path, ".wal"))`.
+     - Register `on.exit(unlink(c(temp_db_path, paste0(temp_db_path, ".wal")),
+       force = TRUE), add = TRUE)` before `file.copy()`.
+
+### `tests/check-causal-graph-generation.R` — Modify
+
+1. Clean up the in-memory DuckDB fixture connection via a local function or
+   explicit `DBI::dbDisconnect(con, shutdown = TRUE)` instead of top-level
+   `on.exit()`.
+2. Add Circe JSON limit checks (`PrimaryCriteriaLimit`, `QualifiedLimit`,
+   `ExpressionLimit` all equal to `"All"`) for all five `Capr` bindings.
+3. Add unit tests for:
+   - zero-row `generation_result` with a non-existent cohort table (must
+     succeed),
+   - fractional `cohortId` (`c(1, 1.2)`),
+   - negative and `Inf` `row_count`,
+   - unexpected extra `cohort_definition_id` in the SQL cohort table.
+4. Add tests for `run_causal_graph_generation_review()` validation (missing
+   `db_path`, `expected_persons` mismatch, sibling `.wal` file rejection) and a
+   small synthetic DuckDB end-to-end test verifying `n_episodes >
+   n_distinct_patients` and `use_temp_copy = TRUE` isolation.
+
+---
+
+## Execution Checklist
+
+1. [ ] In `scripts/review-causal-graph-generation.R`, update all five
+       `Capr::cohort()` calls in `build_review_causal_graph()` to pass
+       `attrition = Capr::attrition(expressionLimit = "All")` and explicit
+       `qualifiedLimit = "All"`.
+2. [ ] In `scripts/review-causal-graph-generation.R`, move the
+       `nrow(generation_result) == 0L` early return above the table-existence
+       check in `summarise_generated_cohorts()`.
+3. [ ] In `scripts/review-causal-graph-generation.R`, tighten `cohortId`,
+       `row_count`, SQL `counts`, and unexpected `cohort_definition_id`
+       validation in `summarise_generated_cohorts()` per F3.
+4. [ ] In `scripts/review-causal-graph-generation.R`, reject an uncheckpointed
+       sibling `.wal` file and register `on.exit(unlink(...))` before
+       `file.copy()` in `run_causal_graph_generation_review()` per F4.
+5. [ ] Update `tests/check-causal-graph-generation.R` to fix top-level
+       `on.exit()`, add Circe JSON `"All"` limit checks, add F2/F3 unit tests,
+       and add `run_causal_graph_generation_review()` validation and synthetic
+       multi-episode end-to-end checks per F5.
+6. [ ] Run `Rscript tests/check-causal-graph-generation.R` and confirm all
+       checks pass.
+7. [ ] Re-run `Rscript scripts/review-causal-graph-generation.R` against
+       `simulation-output/gp-50000-20261217/omopsim.duckdb` and verify in
+       `simulation-output/gp-50000-20261217/causal_graph_cohort_diagnostics.csv`
+       that `n_episodes > n_distinct_patients` for multi-event cohorts (e.g.,
+       `ulcerStarts`, `giBleedStarts`, `ppiStarts`) and that `omopsim.duckdb`
+       remains unmodified.

@@ -1,0 +1,445 @@
+---
+title: "Code implementation plan: review CausalGraph cohort generation"
+format:
+  gfm:
+    toc: true
+---
+
+# Code Implementation Plan
+
+## Overview
+
+Implement `scripts/review-causal-graph-generation.R` to evaluate cohort
+generation via `CausalGraph::executeCausalGraphPhenotypes()` against the
+generated 50,000-person synthetic OMOP DuckDB database and write a diagnostics
+CSV reporting distinct patients and episode counts per generated cohort. The
+script builds the simplified clinical NSAID/GI-bleed DAG and its five `Capr`
+phenotype definitions from [`report.qmd`](../../report.qmd), runs
+`CausalGraph::executeCausalGraphPhenotypes()` against a fresh cohort table in a
+working copy of the DuckDB database, and queries the generated cohort table to
+produce the diagnostics CSV. The implementation is standalone R using
+`CausalGraph`, `Capr`, `DatabaseConnector`, `CohortGenerator`, `CirceR`, `DBI`,
+`duckdb`, and `readr`.
+
+## Assumptions
+
+- **Target causal graph and bindings:** Use the 7-node simplified clinical DAG
+  and five `Capr` phenotype definitions from [`report.qmd`](../../report.qmd)
+  (`ulcerStarts`, `giBleedStarts`, `celecoxibStarts`,
+  `nonSelectiveNsaidStarts`, and `ppiStarts`), because the 25-node simulator
+  graph in `R/define_causal_graphs.R` has no phenotype bindings. Bind
+  `"Age at initiation"` as a demographic binding (`type = "demographics"`,
+  `definition = "year_of_birth"`, `alias = "yearOfBirth"`) and leave
+  `"GI bleed within 365 days"` unbound to match `report.qmd`.
+- **Recorded adjustment set and execution scope:** Record the baseline
+  `backdoor` adjustment set (`Age at initiation`,
+  `Recorded prior peptic ulcer disease`) via `CausalGraph::setAdjustmentSet()`
+  so `allowIncomplete = FALSE` passes. Call
+  `CausalGraph::executeCausalGraphPhenotypes()` with `nodeScope = "allBound"`,
+  `generateAllBindings = TRUE`, and `allowPartialPhenotypes = TRUE` so all five
+  executable `Capr` bindings (including both alternative exposure aliases on
+  `"NSAID initiation choice"`) are generated while the demographic adjustment
+  node and unbound clinical outcome node are explicitly recorded in
+  `phenotypeDiagnostics`.
+- **Default 50,000-person database and output CSV paths:** Default `db_path` to
+  `"simulation-output/gp-50000-20261217/omopsim.duckdb"` and default `out_csv`
+  to `file.path(dirname(db_path), "causal_graph_cohort_diagnostics.csv")`.
+  Validate that `main.person` contains `50000L` rows by default (configurable
+  via `expected_persons`, or `NULL` to skip the count check in synthetic tests).
+- **Non-destructive execution via temporary working copy:** Because
+  `CausalGraph::executeCausalGraphPhenotypes()` refuses any existing main or
+  companion cohort table and leaves tables in place on failure, copy `db_path`
+  to a temporary DuckDB file by default (`use_temp_copy = TRUE`) before calling
+  `executeCausalGraphPhenotypes()`, and remove the temporary file on exit. This
+  keeps `simulation-output/gp-50000-20261217/omopsim.duckdb` untouched and makes
+  repeated runs idempotent. Expose `use_temp_copy = FALSE` and `cohort_table`
+  for callers that explicitly want generated tables persisted in a target
+  database under a fresh table name.
+- **CSV schema and ordering:** Write one row per generated cohort in
+  `cohort_id` order with columns `cohort_id`, `node`, `alias`, `binding_type`,
+  `n_distinct_patients`, and `n_episodes`. Represent zero-row cohorts as `0L`
+  (never `NA`) and verify `n_episodes == row_count` against the data frame
+  returned by `executeCausalGraphPhenotypes()`.
+- **Error handling and style:** Match `scripts/generate_simulated_cohorts.R`:
+  `snake_case` names, native pipe `|>`, explicit `pkg::fn()` qualification,
+  `stop(..., call. = FALSE)` via a `stop_with()` helper, `readr::write_csv(...,
+  na = "")`, and a `sys.nframe() == 0L` CLI guard so the script can be sourced
+  by `tests/check-causal-graph-generation.R`.
+
+## Language and Stack
+
+- **Language**: R 4.6.1 (matching `renv.lock`), invoked via `Rscript` from the
+  project root.
+- **Key packages**: `CausalGraph` (0.1.0), `Capr`, `DatabaseConnector`,
+  `CohortGenerator`, `CirceR`, `DBI`, `duckdb`, `readr`.
+- **External runtime**: Java runtime (required by `CirceR` / `SqlRender` for
+  compiling Circe JSON to DuckDB SQL during `executeCausalGraphPhenotypes()`).
+- **Style conventions**: `snake_case` identifiers, native pipe `|>`, explicit
+  namespace qualification, `data.frame` with `stringsAsFactors = FALSE`,
+  `stop(..., call. = FALSE)` for errors, and guarded `Rscript` entry point.
+
+## File Layout
+
+```text
+project-root/
+├── scripts/
+│   └── review-causal-graph-generation.R    (new)
+├── tests/
+│   └── check-causal-graph-generation.R     (new)
+└── renv.lock                               (modify: add OHDSI execution deps)
+```
+
+Default runtime input and output (ignored by `.gitignore` under
+`/simulation-output/`):
+
+```text
+simulation-output/gp-50000-20261217/
+├── omopsim.duckdb                          (existing input; read-only by default)
+└── causal_graph_cohort_diagnostics.csv     (generated output)
+```
+
+## Module Specs
+
+### `scripts/review-causal-graph-generation.R` — New
+
+**Responsibility**: Build the clinical causal graph with its `Capr` phenotype
+bindings, generate cohorts on the 50,000-person OMOP DuckDB database using
+`CausalGraph::executeCausalGraphPhenotypes()`, and write a diagnostics CSV with
+distinct patient and episode counts per cohort.
+
+**Public functions** (available when sourced):
+
+#### `build_review_causal_graph()`
+
+- **Purpose**: Construct the 7-node simplified clinical NSAID/GI-bleed
+  `CausalGraph` from `report.qmd`, record its baseline `backdoor` adjustment
+  set, and attach all five `Capr` cohort bindings plus the demographic age
+  binding.
+- **Args**: None.
+- **Returns**: `CausalGraph` (R6 object) with:
+  - Constructs (in order): `"Age at initiation"`,
+    `"Recorded prior peptic ulcer disease"`, `"Recorded prior GI bleeding"`,
+    `"NSAID initiation choice"`, `"Recorded active NSAID exposure"`,
+    `"Recorded active PPI exposure"`, `"GI bleed within 365 days"`.
+  - Roles: exposure `"NSAID initiation choice"`, outcome
+    `"GI bleed within 365 days"`.
+  - Recorded adjustment set (`type = "backdoor"`): `c("Age at initiation",
+    "Recorded prior peptic ulcer disease")`.
+  - Bindings:
+    - `"Age at initiation"`: `type = "demographics"`,
+      `definition = "year_of_birth"`, `alias = "yearOfBirth"`.
+    - `"Recorded prior peptic ulcer disease"`: `type = "capr"`,
+      `alias = "ulcerStarts"`, concept `4027663L` in `conditionOccurrence`,
+      `primaryCriteriaLimit = "All"`, `fixedExit("startDate", 0L)`,
+      `eraDays = 0L`.
+    - `"Recorded prior GI bleeding"`: `type = "capr"`,
+      `alias = "giBleedStarts"`, concept `192671L` in `conditionOccurrence`,
+      `primaryCriteriaLimit = "All"`, `fixedExit("startDate", 0L)`,
+      `eraDays = 0L`.
+    - `"NSAID initiation choice"`: `type = "capr"`, two aliases:
+      - `"celecoxibStarts"`: descendants of `1118084L` in `drugExposure`,
+        `primaryCriteriaLimit = "All"`, `qualifiedLimit = "All"`,
+        `additionalCriteria = priorOaAndWashout` (at least 1 OA diagnosis
+        `80180L` in `[-Inf, -1L]` with `ignoreObservationPeriod = TRUE`;
+        exactly 0 study NSAID exposures for descendants of `1118084L`,
+        `1124300L`, `1115008L`, `1177480L` overlapping `[-365L, -1L]` via
+        `eventStarts(-Inf, -1L)` and `eventEnds(-365L, Inf)` with
+        `ignoreObservationPeriod = TRUE`), `fixedExit("startDate", 0L)`,
+        `eraDays = 0L`.
+      - `"nonSelectiveNsaidStarts"`: descendants of `1124300L`, `1115008L`,
+        `1177480L` in `drugExposure`, same `priorOaAndWashout` criteria,
+        `primaryCriteriaLimit = "All"`, `qualifiedLimit = "All"`,
+        `fixedExit("startDate", 0L)`, `eraDays = 0L`.
+    - `"Recorded active PPI exposure"`: `type = "capr"`, `alias = "ppiStarts"`,
+      descendants of `923645L`, `948078L` in `drugExposure`,
+      `primaryCriteriaLimit = "All"`, `fixedExit("startDate", 0L)`,
+      `eraDays = 0L`.
+- **Errors**: Aborts if `CausalGraph` or `Capr` is unavailable, or if graph
+  construction, adjustment-set recording, or binding fails.
+- **Pseudocode**:
+  ```
+  1. Check that CausalGraph and Capr namespaces are installed.
+  2. Create emptyCausalGraph() with name "Simplified clinical NSAID GI-bleed DAG"
+     and add the 7 constructs, directed edges, exposure role, and outcome role
+     matching report.qmd.
+  3. Record the baseline adjustment set with setAdjustmentSet(type = "backdoor")
+     for "NSAID initiation choice" -> "GI bleed within 365 days".
+  4. Build the shared Capr concept sets and priorOaAndWashout criteria, then
+     construct the 5 Capr cohort objects (ulcerCohort, giBleedCohort,
+     celecoxibCohort, nonSelectiveNsaidCohort, ppiCohort).
+  5. Bind the demographic column ("year_of_birth") to "Age at initiation" and
+     bind all 5 Capr cohorts to their respective nodes using the aliases above.
+  6. Return the bound CausalGraph object.
+  ```
+
+#### `summarise_generated_cohorts(con, generation_result, results_schema, cohort_table)`
+
+- **Purpose**: Query the generated cohort table in DuckDB and compute distinct
+  patient and episode counts per cohort, merged with `generation_result`.
+- **Args**:
+  - `con` (`DBIConnection`): Open DuckDB connection containing the generated
+    cohort table.
+  - `generation_result` (`data.frame`): Result returned by
+    `CausalGraph::executeCausalGraphPhenotypes()` with columns `node`,
+    `cohortId`, `binding_type`, `row_count`, `alias`.
+  - `results_schema` (`character(1)`): Schema containing `cohort_table`
+    (validated as a safe SQL identifier `^[A-Za-z_][A-Za-z0-9_]*$`).
+  - `cohort_table` (`character(1)`): Generated cohort table name (validated as
+    a safe SQL identifier `^[A-Za-z_][A-Za-z0-9_]*$`).
+- **Returns**: `data.frame` (`stringsAsFactors = FALSE`) with one row per
+  generated cohort, ordered by `cohort_id`, with columns:
+  - `cohort_id` (`integer`)
+  - `node` (`character`)
+  - `alias` (`character`)
+  - `binding_type` (`character`)
+  - `n_distinct_patients` (`integer`)
+  - `n_episodes` (`integer`)
+- **Errors**: Aborts if `con` is invalid, `results_schema` or `cohort_table` is
+  not a valid SQL identifier, `generation_result` is missing required columns
+  or has duplicate `cohortId` values, the cohort table does not exist, any
+  queried `n_episodes` disagrees with `generation_result$row_count`, or any
+  `n_distinct_patients > n_episodes`.
+- **Pseudocode**:
+  ```
+  1. Validate connection, identifier names, and generation_result schema.
+  2. Confirm results_schema.cohort_table exists via information_schema.tables.
+  3. If nrow(generation_result) == 0L, return a zero-row data.frame with the
+     6 output columns and exact column types.
+  4. Query DuckDB:
+       SELECT
+         cohort_definition_id,
+         COUNT(DISTINCT subject_id) AS n_distinct_patients,
+         COUNT(*) AS n_episodes
+       FROM <results_schema>.<cohort_table>
+       GROUP BY cohort_definition_id
+       ORDER BY cohort_definition_id
+  5. Left-join queried counts onto generation_result by cohortId ==
+     cohort_definition_id, filling missing counts (empty cohorts) with 0L.
+  6. Assert that n_episodes == generation_result$row_count for every row and
+     that 0L <= n_distinct_patients <= n_episodes for every row.
+  7. Order rows by cohort_id ascending, select and rename columns to the
+     output schema, and return the data.frame.
+  ```
+
+#### `run_causal_graph_generation_review(db_path = "simulation-output/gp-50000-20261217/omopsim.duckdb", out_csv = NULL, cdm_schema = "main", results_schema = "results", cohort_table = "cg_review_cohort", expected_persons = 50000L, use_temp_copy = TRUE)`
+
+- **Purpose**: End-to-end orchestrator that validates inputs and dependencies,
+  runs `CausalGraph::executeCausalGraphPhenotypes()` on the target DuckDB
+  database (via a temporary working copy by default), computes cohort
+  diagnostics, writes the diagnostics CSV, and prints a concise run summary.
+- **Args**:
+  - `db_path` (`character(1)`): Path to the input OMOP DuckDB file.
+  - `out_csv` (`character(1)` or `NULL`, default `NULL`): Destination CSV path.
+    Defaults to `file.path(dirname(db_path),
+    "causal_graph_cohort_diagnostics.csv")`.
+  - `cdm_schema` (`character(1)`, default `"main"`): OMOP CDM schema name.
+  - `results_schema` (`character(1)`, default `"results"`): Target schema for
+    generated cohort tables.
+  - `cohort_table` (`character(1)`, default `"cg_review_cohort"`): Fresh cohort
+    table name passed to `CausalGraph::executeCausalGraphPhenotypes()`.
+  - `expected_persons` (`integer(1)` or `NULL`, default `50000L`): Expected row
+    count in `<cdm_schema>.person`; set `NULL` to skip the count assertion.
+  - `use_temp_copy` (`logical(1)`, default `TRUE`): When `TRUE`, copy `db_path`
+    to a temporary DuckDB file before execution and delete the temporary file
+    on exit so `db_path` is never modified.
+- **Returns**: Invisibly, a named `list`:
+  - `diagnostics` (`data.frame`): The 6-column diagnostics table written to CSV.
+  - `generation_result` (`data.frame`): Raw result returned by
+    `CausalGraph::executeCausalGraphPhenotypes()`.
+  - `phenotype_diagnostics` (`list`): `attr(generation_result,
+    "phenotypeDiagnostics")` preserved explicitly before any data-frame
+    manipulation.
+  - `db_path` (`character(1)`): Normalized path to the input database.
+  - `out_csv` (`character(1)`): Normalized path to the written CSV file.
+- **Errors**: Aborts on missing packages, missing/unreadable `db_path`, invalid
+  schema or table identifiers, person-count mismatch against
+  `expected_persons`, failure to copy the database when `use_temp_copy = TRUE`,
+  any error from `CausalGraph::executeCausalGraphPhenotypes()` (including
+  non-fresh destination tables when `use_temp_copy = FALSE`), or diagnostic
+  cross-check failure.
+- **Pseudocode**:
+  ```
+  1. Call check_review_dependencies() for CausalGraph, Capr, DatabaseConnector,
+     CohortGenerator, CirceR, DBI, duckdb, and readr.
+  2. Validate scalar arguments (db_path exists and is a file; out_csv default
+     resolved; schema/table identifiers valid; expected_persons positive
+     integer or NULL; use_temp_copy scalar non-NA logical).
+  3. Open db_path read-only with DBI/duckdb, verify <cdm_schema>.person exists,
+     and if expected_persons is non-NULL, assert COUNT(*) == expected_persons.
+     Disconnect cleanly.
+  4. If use_temp_copy is TRUE:
+     a. Create a temporary file path with extension ".duckdb".
+     b. Copy db_path to the temporary path and register on.exit() cleanup for
+        the temporary file (and any sibling ".wal" file).
+     c. Set working_db_path to the temporary path.
+     Else:
+     a. Set working_db_path to db_path.
+  5. Build the bound graph via build_review_causal_graph().
+  6. Create connectionDetails via DatabaseConnector::createConnectionDetails(
+       dbms = "duckdb",
+       server = working_db_path
+     ).
+  7. Call CausalGraph::executeCausalGraphPhenotypes(
+       causalGraph = graph,
+       connectionDetails = connectionDetails,
+       cdmSchema = cdm_schema,
+       resultsSchema = results_schema,
+       cohortTable = cohort_table,
+       allowIncomplete = FALSE,
+       nodeScope = "allBound",
+       generateAllBindings = TRUE,
+       allowPartialPhenotypes = TRUE
+     ).
+     Preserve attr(generation_result, "phenotypeDiagnostics") immediately.
+  8. Open working_db_path read-only with DBI/duckdb (disconnecting on exit) and
+     call summarise_generated_cohorts().
+  9. Create parent directory of out_csv if needed and write diagnostics with
+     readr::write_csv(diagnostics, file = out_csv, na = "").
+  10. Print a concise summary to stdout: database path, person count,
+      diagnostics table, skipped/missing required nodes from
+      phenotypeDiagnostics, and output CSV path.
+  11. Return the result list invisibly.
+  ```
+
+#### `parse_review_args(cli_args)`
+
+- **Purpose**: Parse optional positional CLI arguments `[db_path] [out_csv]` for
+  `Rscript scripts/review-causal-graph-generation.R`.
+- **Args**:
+  - `cli_args` (`character`): Vector from `commandArgs(trailingOnly = TRUE)`.
+- **Returns**: Named `list` with `db_path` (`character(1)`) and `out_csv`
+  (`character(1)` or `NULL`).
+- **Errors**: Aborts with usage message if `length(cli_args) > 2L` or any
+  argument is empty or `NA`.
+
+**Internal helpers** (not exported):
+
+#### `stop_with(message)`
+
+- **Purpose**: Raise a clean error with `stop(message, call. = FALSE)`.
+- **Args**: `message` (`character(1)`).
+- **Returns**: Does not return.
+- **Errors**: Always aborts with `message`.
+
+#### `check_review_dependencies(packages)`
+
+- **Purpose**: Verify all required R packages are installed before starting
+  database or cohort work.
+- **Args**: `packages` (`character`): Package names to check.
+- **Returns**: `invisible(TRUE)`.
+- **Errors**: Aborts listing all missing packages and noting OHDSI GitHub /
+  CRAN installation instructions.
+
+#### `validate_sql_identifier(value, arg_name)`
+
+- **Purpose**: Guard schema and table names interpolated into DuckDB SQL
+  queries.
+- **Args**: `value` (`character(1)`), `arg_name` (`character(1)`).
+- **Returns**: `character(1)` (the validated identifier).
+- **Errors**: Aborts if `value` is not a single string matching
+  `^[A-Za-z_][A-Za-z0-9_]*$`.
+
+**Command-line entry point**:
+
+Guarded with `if (sys.nframe() == 0L)`: parses `commandArgs(trailingOnly =
+TRUE)` via `parse_review_args()` and calls
+`run_causal_graph_generation_review(db_path = args$db_path, out_csv =
+args$out_csv)`.
+
+**Dependencies**: None from `R/` (standalone script mirroring `report.qmd`'s
+simplified clinical DAG and phenotypes).
+
+**New packages**: `Capr`, `DatabaseConnector`, `CohortGenerator`, `CirceR` (and
+their transitive OHDSI dependencies such as `SqlRender`, `ParallelLogger`,
+`rJava` as required by `CohortGenerator`/`CirceR`).
+
+---
+
+### `tests/check-causal-graph-generation.R` — New
+
+**Responsibility**: Automated verification script (run via
+`Rscript tests/check-causal-graph-generation.R`) checking argument parsing,
+identifier validation, diagnostics aggregation, and (when optional execution
+packages are installed) graph construction and cohort generation.
+
+**Checks to include**:
+
+1. `parse_review_args()`: 0, 1, and 2 arguments; rejects 3+ arguments and blank
+   strings.
+2. `validate_sql_identifier()`: accepts valid identifiers; rejects SQL
+   injection characters, spaces, dots, and empty strings.
+3. `summarise_generated_cohorts()` against an in-memory DuckDB fixture:
+   - Cohort 1 with repeated episodes for the same `subject_id` (verifies
+     `n_episodes > n_distinct_patients`).
+   - Cohort 2 with 1 episode per patient (`n_episodes == n_distinct_patients`).
+   - Cohort 3 present in `generation_result` with `row_count = 0L` and no rows
+     in the SQL table (verifies `n_distinct_patients == 0L` and
+     `n_episodes == 0L`).
+   - Mismatched `row_count` vs SQL `COUNT(*)` triggers an explicit error.
+   - Missing cohort table triggers an explicit error.
+4. `build_review_causal_graph()` (gated on `requireNamespace("Capr", quietly =
+   TRUE)`): verifies 7 nodes, exposure/outcome roles, recorded `backdoor`
+   adjustment set, all 5 `capr` bindings, and the `demographics` binding on
+   `"Age at initiation"`.
+
+---
+
+## Data Flow
+
+```text
+report.qmd definitions
+        │
+        ▼
+build_review_causal_graph()          → CausalGraph (7 nodes, 5 Capr bindings, 1 demographic)
+        │
+        ▼
+simulation-output/gp-50000-20261217/omopsim.duckdb
+        │ (copied to temp .duckdb by default)
+        ▼
+CausalGraph::executeCausalGraphPhenotypes()
+        ├── writes results.cg_review_cohort (+ CohortGenerator companion tables)
+        └── returns generation_result (node, cohortId, binding_type, row_count, alias)
+            + attr "phenotypeDiagnostics"
+        │
+        ▼
+summarise_generated_cohorts()        → queries results.cg_review_cohort for
+        │                              COUNT(DISTINCT subject_id) and COUNT(*)
+        ▼
+causal_graph_cohort_diagnostics.csv  → cohort_id, node, alias, binding_type,
+                                       n_distinct_patients, n_episodes
+```
+
+## Execution Checklist
+
+1. [ ] Confirm Java is available on `PATH` (required by `CirceR` / `rJava`) and
+       install `Capr`, `DatabaseConnector`, `CohortGenerator`, and `CirceR`
+       into the project `renv` library.
+2. [ ] Snapshot updated package dependencies into `renv.lock` (excluding local
+       non-portable paths such as `omopsimR`).
+3. [ ] Create `scripts/review-causal-graph-generation.R` with internal helpers
+       (`stop_with()`, `check_review_dependencies()`,
+       `validate_sql_identifier()`) and `parse_review_args()`.
+4. [ ] Implement `build_review_causal_graph()` reproducing the 7-node clinical
+       DAG, `backdoor` adjustment set, demographic age binding, and all 5
+       `Capr` phenotype definitions from `report.qmd`.
+5. [ ] Implement `summarise_generated_cohorts()` querying
+       `COUNT(DISTINCT subject_id)` and `COUNT(*)` from the generated cohort
+       table, filling empty cohorts with `0L`, and asserting `n_episodes ==
+       row_count`.
+6. [ ] Implement `run_causal_graph_generation_review()` with 50,000-person
+       validation, temporary DuckDB working-copy management,
+       `CausalGraph::executeCausalGraphPhenotypes()` invocation, CSV output via
+       `readr::write_csv()`, stdout summary, and `sys.nframe() == 0L` CLI
+       guard.
+7. [ ] Create `tests/check-causal-graph-generation.R` covering CLI parsing,
+       identifier validation, DuckDB diagnostics aggregation (multi-episode,
+       single-episode, zero-row, and mismatch error cases), and graph binding
+       structure.
+8. [ ] Run `Rscript tests/check-causal-graph-generation.R` and confirm all
+       checks pass.
+9. [ ] Run `Rscript scripts/review-causal-graph-generation.R` against
+       `simulation-output/gp-50000-20261217/omopsim.duckdb` and inspect
+       `simulation-output/gp-50000-20261217/causal_graph_cohort_diagnostics.csv`
+       to verify all 5 cohorts are generated with plausible
+       `n_distinct_patients` and `n_episodes` counts and that the source
+       `omopsim.duckdb` file is unmodified.
