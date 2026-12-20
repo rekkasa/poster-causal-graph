@@ -121,57 +121,264 @@
   invisible(eigs)
 }
 
-.extract_nsaid_cox_design <- function(study) {
-  cohort_method_data <- study$cohort_method_data
-  if (!inherits(cohort_method_data, "CohortMethodData") ||
-      !isTRUE(Andromeda::isValidAndromeda(cohort_method_data))) {
-    .nsaid_outcome_abort("cohort_method_data must be a live CohortMethodData handle while the study callback runs.")
+.nsaid_outcome_validate_follow_up_mode <- function(follow_up_mode) {
+  allowed_modes <- c("on_treatment", "itt_365")
+  if (!is.character(follow_up_mode) || length(follow_up_mode) != 1L ||
+      is.na(follow_up_mode) || !(follow_up_mode %in% allowed_modes)) {
+    observed <- if (is.character(follow_up_mode) &&
+        length(follow_up_mode) == 1L) {
+      if (is.na(follow_up_mode)) "NA" else sprintf("'%s'", follow_up_mode)
+    } else {
+      "<invalid>"
+    }
+    .nsaid_outcome_abort(
+      "Invalid follow_up_mode %s: follow_up_mode must be exactly 'on_treatment' or 'itt_365' (no partial matching).",
+      observed
+    )
   }
-  population <- study$population
-  if (!is.list(attr(population, "metaData"))) {
-    .nsaid_outcome_abort("population must retain its CohortMethod metadata.")
+  unname(follow_up_mode)
+}
+
+.nsaid_outcome_validate_risk_window_start <- function(risk_window_start) {
+  if (is.null(risk_window_start) ||
+      !is.numeric(risk_window_start) ||
+      length(risk_window_start) != 1L ||
+      is.na(risk_window_start) ||
+      !is.finite(risk_window_start) ||
+      risk_window_start != floor(risk_window_start) ||
+      risk_window_start < 1 ||
+      risk_window_start > .Machine$integer.max) {
+    .nsaid_outcome_abort(
+      "Invalid risk_window_start: risk_window_start must be a single finite positive whole number day offset (>= 1)."
+    )
+  }
+  as.integer(unname(risk_window_start))
+}
+
+.nsaid_outcome_term_name <- function(node, binding_type) {
+  if (!is.character(node) || length(node) != 1L || is.na(node) ||
+      !nzchar(trimws(node))) {
+    .nsaid_outcome_abort(
+      "covariate_map node must be one nonmissing nonblank character string."
+    )
+  }
+  if (!is.character(binding_type) || length(binding_type) != 1L ||
+      is.na(binding_type)) {
+    .nsaid_outcome_abort(
+      "covariate_map binding_type for node '%s' must be one nonmissing character value.",
+      node
+    )
+  }
+  if (identical(binding_type, "demographics")) {
+    return("age")
+  }
+  if (!identical(binding_type, "capr")) {
+    .nsaid_outcome_abort(
+      "Unsupported binding_type '%s' for covariate_map node '%s'; expected 'demographics' or 'capr'.",
+      binding_type, node
+    )
+  }
+  canonical_names <- c(
+    "Recorded prior peptic ulcer disease" = "prior_ulcer",
+    "Recorded prior hypertension" = "prior_hypertension",
+    "Recorded prior CAD" = "prior_cad",
+    "Recorded prior GI bleeding" = "prior_gi_bleed"
+  )
+  if (node %in% names(canonical_names)) {
+    return(unname(canonical_names[[node]]))
+  }
+  sanitized <- sub("^recorded[[:space:]]+", "", node, ignore.case = TRUE)
+  sanitized <- tolower(sanitized)
+  sanitized <- gsub("[^a-z0-9]+", "_", sanitized)
+  sanitized <- gsub("^_+|_+$", "", sanitized)
+  if (!nzchar(sanitized) || sanitized %in% c("treatment", "age")) {
+    .nsaid_outcome_abort(
+      "Capr covariate_map node '%s' cannot be mapped to a valid Cox term name (sanitized '%s'); term names must be nonempty and must not be 'treatment' or 'age'.",
+      node, sanitized
+    )
+  }
+  unname(sanitized)
+}
+
+.nsaid_outcome_resolve_covariate_map <- function(covariate_map) {
+  if (!is.data.frame(covariate_map)) {
+    .nsaid_outcome_abort(
+      "covariate_map must be a data.frame with node, binding_type, and covariate_id columns."
+    )
+  }
+  missing_columns <- setdiff(
+    c("node", "binding_type", "covariate_id"), names(covariate_map)
+  )
+  if (length(missing_columns) > 0L) {
+    .nsaid_outcome_abort(
+      "covariate_map is missing required column(s): %s.",
+      paste(missing_columns, collapse = ", ")
+    )
+  }
+  node_values <- covariate_map$node
+  if (!is.character(node_values) || anyNA(node_values)) {
+    .nsaid_outcome_abort(
+      "covariate_map node must contain nonmissing character values."
+    )
+  }
+  binding_type <- covariate_map$binding_type
+  if (!is.character(binding_type) || anyNA(binding_type)) {
+    .nsaid_outcome_abort(
+      "covariate_map binding_type must contain nonmissing character values."
+    )
+  }
+  allowed_types <- c("demographics", "capr")
+  unsupported <- which(!(binding_type %in% allowed_types))
+  if (length(unsupported) > 0L) {
+    index <- unsupported[[1L]]
+    .nsaid_outcome_abort(
+      "covariate_map binding_type for node '%s' is unsupported: '%s'; expected 'demographics' or 'capr'.",
+      node_values[[index]], binding_type[[index]]
+    )
+  }
+  demographics_rows <- which(binding_type == "demographics")
+  capr_rows <- which(binding_type == "capr")
+  if (length(demographics_rows) != 1L || length(capr_rows) < 1L ||
+      length(demographics_rows) + length(capr_rows) != nrow(covariate_map)) {
+    .nsaid_outcome_abort(
+      "covariate_map must contain exactly one demographics row and at least one Capr row; found %d demographics and %d Capr row(s).",
+      as.integer(length(demographics_rows)), as.integer(length(capr_rows))
+    )
+  }
+  ordered_indices <- c(demographics_rows, capr_rows)
+
+  if ("value_type" %in% names(covariate_map)) {
+    value_type <- covariate_map$value_type
+    if (!(is.character(value_type) || is.factor(value_type)) ||
+        anyNA(value_type)) {
+      .nsaid_outcome_abort(
+        "covariate_map value_type must contain nonmissing character values."
+      )
+    }
+    value_type_labels <- as.character(value_type)
+    demographics_value_type <- value_type_labels[[demographics_rows[[1L]]]]
+    if (!identical(demographics_value_type, "continuous")) {
+      .nsaid_outcome_abort(
+        "covariate_map demographics node '%s' must have value_type 'continuous'; found '%s'.",
+        node_values[[demographics_rows[[1L]]]],
+        demographics_value_type
+      )
+    }
+    capr_value_types <- value_type_labels[capr_rows]
+    if (!all(capr_value_types == "binary")) {
+      bad <- capr_rows[capr_value_types != "binary"]
+      index <- bad[[1L]]
+      .nsaid_outcome_abort(
+        "covariate_map Capr node '%s' must have value_type 'binary'; found '%s'.",
+        node_values[[index]], value_type_labels[[index]]
+      )
+    }
   }
 
-  covariate_map <- study$covariate_map
-  planned_nodes <- c(age = "Age at initiation", prior_ulcer = "Recorded prior peptic ulcer disease")
-  planned_types <- c(age = "demographics", prior_ulcer = "capr")
-  planned_ids <- stats::setNames(integer(2L), names(planned_nodes))
-  for (name in names(planned_nodes)) {
-    node <- planned_nodes[[name]]
-    matches <- which(as.character(covariate_map$node) == node)
-    if (length(matches) != 1L) {
-      .nsaid_outcome_abort(
-        "covariate_map must contain exactly one row for planned %s covariate node '%s'; found %d.",
-        name, node, length(matches)
-      )
-    }
-    row_index <- matches[[1L]]
-    found_type <- as.character(covariate_map$binding_type[[row_index]])
-    if (!identical(found_type, planned_types[[name]])) {
-      .nsaid_outcome_abort(
-        "covariate_map node '%s' (%s) must have binding_type '%s'; found '%s'.",
-        node, name, planned_types[[name]], paste(found_type, collapse = ", ")
-      )
-    }
-    covariate_id <- covariate_map$covariate_id[[row_index]]
-    if (length(covariate_id) != 1L || is.na(covariate_id) ||
-        !is.finite(covariate_id) || covariate_id <= 0 ||
-        covariate_id != floor(covariate_id)) {
-      .nsaid_outcome_abort(
-        "covariate_map node '%s' (%s) must resolve to a finite positive whole-number covariate_id; found %s.",
-        node, name, paste(as.character(covariate_id), collapse = ", ")
-      )
-    }
-    planned_ids[[name]] <- as.integer(covariate_id)
-  }
-  if (planned_ids[["age"]] == planned_ids[["prior_ulcer"]]) {
+  map_ids <- covariate_map$covariate_id
+  if (!is.numeric(map_ids) || anyNA(map_ids) || any(!is.finite(map_ids)) ||
+      any(map_ids <= 0) || any(map_ids != floor(map_ids)) ||
+      any(map_ids > .Machine$integer.max)) {
     .nsaid_outcome_abort(
-      "Planned age covariate '%s' and prior ulcer covariate '%s' must resolve to distinct IDs; both resolved to %s.",
-      planned_nodes[["age"]], planned_nodes[["prior_ulcer"]], planned_ids[["age"]]
+      "covariate_map covariate_id values must be finite positive whole numbers within integer range."
+    )
+  }
+  duplicate_id <- which(duplicated(map_ids))
+  if (length(duplicate_id) > 0L) {
+    index <- duplicate_id[[1L]]
+    duplicate_value <- map_ids[[index]]
+    conflicting_nodes <- unique(
+      node_values[map_ids == duplicate_value]
+    )
+    .nsaid_outcome_abort(
+      "covariate_map covariate_id values must be distinct; duplicate covariate_id %s found for node(s): %s.",
+      format(duplicate_value, trim = TRUE, scientific = FALSE),
+      paste(conflicting_nodes, collapse = ", ")
     )
   }
 
-  arms <- .nsaid_outcome_arms(study$arm_summary)
+  terms <- character(length(ordered_indices))
+  for (k in seq_along(ordered_indices)) {
+    index <- ordered_indices[[k]]
+    terms[[k]] <- .nsaid_outcome_term_name(
+      node = node_values[[index]],
+      binding_type = binding_type[[index]]
+    )
+  }
+  duplicate_term <- which(duplicated(terms))
+  if (length(duplicate_term) > 0L) {
+    index <- duplicate_term[[1L]]
+    duplicate_name <- terms[[index]]
+    conflicting_nodes <- node_values[
+      ordered_indices[terms == duplicate_name]
+    ]
+    .nsaid_outcome_abort(
+      "covariate_map produces duplicate Cox term name '%s' for node(s): %s.",
+      duplicate_name, paste(conflicting_nodes, collapse = ", ")
+    )
+  }
+
+  ids <- as.integer(map_ids[ordered_indices])
+  names(ids) <- terms
+  planned_nodes <- node_values[ordered_indices]
+  names(planned_nodes) <- terms
+  list(
+    planned_ids = ids,
+    planned_nodes = planned_nodes,
+    binary_names = terms[-1L]
+  )
+}
+
+.extract_nsaid_cox_design <- function(study) {
+  if (!is.list(study)) {
+    .nsaid_outcome_abort("study must be a list returned by with_nsaid_study_population().")
+  }
+  cohort_method_data <- study[["cohort_method_data"]]
+  valid_handle <- inherits(cohort_method_data, "CohortMethodData")
+  if (valid_handle) {
+    valid_handle <- tryCatch(
+      isTRUE(Andromeda::isValidAndromeda(cohort_method_data)),
+      error = function(error) FALSE
+    )
+  }
+  if (!valid_handle) {
+    .nsaid_outcome_abort("cohort_method_data must be a live CohortMethodData Andromeda handle while the study callback runs.")
+  }
+  population <- study[["population"]]
+  if (!is.data.frame(population)) {
+    .nsaid_outcome_abort("population must be a data.frame with CohortMethod metadata.")
+  }
+  if (!is.list(attr(population, "metaData"))) {
+    .nsaid_outcome_abort("population must retain its CohortMethod metadata.")
+  }
+  if (nrow(population) == 0L) {
+    .nsaid_outcome_abort("population must contain at least one at-risk subject.")
+  }
+  missing_population_columns <- setdiff(
+    c("rowId", "treatment", "outcomeCount", "survivalTime"),
+    names(population)
+  )
+  if (length(missing_population_columns) > 0L) {
+    .nsaid_outcome_abort(
+      "population is missing required column(s): %s.",
+      paste(missing_population_columns, collapse = ", ")
+    )
+  }
+
+  follow_up_mode <- .nsaid_outcome_validate_follow_up_mode(
+    study[["follow_up_mode"]]
+  )
+  risk_window_start <- .nsaid_outcome_validate_risk_window_start(
+    study[["risk_window_start"]]
+  )
+  resolved_map <- .nsaid_outcome_resolve_covariate_map(
+    study[["covariate_map"]]
+  )
+  planned_ids <- resolved_map$planned_ids
+  planned_nodes <- resolved_map$planned_nodes
+  binary_names <- resolved_map$binary_names
+
+  arms <- .nsaid_outcome_arms(study[["arm_summary"]])
   row_ids <- population$rowId
   if (anyNA(row_ids) || anyDuplicated(row_ids) > 0L) {
     .nsaid_outcome_abort("population rowId must contain unique, nonmissing values.")
@@ -185,13 +392,17 @@
     .nsaid_outcome_abort("population outcomeCount must be binary (0 or 1).")
   }
   survival_time <- population$survivalTime
-  if (any(!is.finite(survival_time)) || any(survival_time <= 0)) {
+  if (!is.numeric(survival_time) || any(!is.finite(survival_time)) ||
+      any(survival_time <= 0)) {
     .nsaid_outcome_abort("population survivalTime must be finite and positive for every at-risk subject.")
   }
 
   arm_index <- ifelse(treatment == 1, 1L, 2L)
   risk_counts <- c(sum(arm_index == 1L), sum(arm_index == 2L))
-  event_counts <- c(sum(outcome_count[arm_index == 1L]), sum(outcome_count[arm_index == 2L]))
+  event_counts <- c(
+    sum(outcome_count[arm_index == 1L]),
+    sum(outcome_count[arm_index == 2L])
+  )
   for (index in 1:2) {
     arm_label <- sprintf(
       "Arm '%s' (cohort_definition_id %s)",
@@ -206,7 +417,8 @@
     if (risk_counts[[index]] != arms$n_at_risk[[index]]) {
       .nsaid_outcome_abort(
         "%s has %d population rows at risk but arm_summary n_at_risk is %d.",
-        arm_label, as.integer(risk_counts[[index]]), as.integer(arms$n_at_risk[[index]])
+        arm_label, as.integer(risk_counts[[index]]),
+        as.integer(arms$n_at_risk[[index]])
       )
     }
     if (!isTRUE(event_counts[[index]] == arms$n_events[[index]])) {
@@ -217,21 +429,15 @@
     }
   }
 
+  planned_numeric_ids <- as.numeric(unname(planned_ids))
   covariates <- cohort_method_data$covariates |>
-    dplyr::filter(.data$rowId %in% local(row_ids)) |>
+    dplyr::filter(
+      .data$rowId %in% local(row_ids) &
+        .data$covariateId %in% local(planned_numeric_ids)
+    ) |>
     dplyr::select("rowId", "covariateId", "covariateValue") |>
     dplyr::collect() |>
     as.data.frame()
-  age_id <- planned_ids[["age"]]
-  ulcer_id <- planned_ids[["prior_ulcer"]]
-  unexpected <- which(!(covariates$covariateId %in% planned_ids))
-  if (length(unexpected) > 0L) {
-    i <- unexpected[[1L]]
-    .nsaid_outcome_abort(
-      "Covariates for the population contain unexpected covariateId %s for rowId %s; only age (%s) and prior ulcer (%s) IDs are allowed.",
-      covariates$covariateId[[i]], covariates$rowId[[i]], age_id, ulcer_id
-    )
-  }
   duplicate_pair <- duplicated(covariates[c("rowId", "covariateId")])
   if (any(duplicate_pair)) {
     i <- which(duplicate_pair)[[1L]]
@@ -241,6 +447,7 @@
     )
   }
 
+  age_id <- planned_ids[["age"]]
   age_rows <- covariates[covariates$covariateId == age_id, , drop = FALSE]
   age_match <- match(row_ids, age_rows$rowId)
   missing_age <- which(is.na(age_match))
@@ -251,6 +458,12 @@
     )
   }
   ages <- age_rows$covariateValue[age_match]
+  if (!is.numeric(ages)) {
+    .nsaid_outcome_abort(
+      "Age covariate %s must be numeric for every population rowId.",
+      age_id
+    )
+  }
   bad_age <- which(!is.finite(ages) | ages <= 0)
   if (length(bad_age) > 0L) {
     i <- bad_age[[1L]]
@@ -259,67 +472,119 @@
       age_id, ages[[i]], row_ids[[i]]
     )
   }
-  ulcer_rows <- covariates[covariates$covariateId == ulcer_id, , drop = FALSE]
-  bad_ulcer <- which(!is.finite(ulcer_rows$covariateValue) | ulcer_rows$covariateValue != 1)
-  if (length(bad_ulcer) > 0L) {
-    i <- bad_ulcer[[1L]]
-    .nsaid_outcome_abort(
-      "Prior ulcer covariate %s must have value 1 for every emitted row; observed %s for rowId %s.",
-      ulcer_id, ulcer_rows$covariateValue[[i]], ulcer_rows$rowId[[i]]
-    )
-  }
-  ulcer <- as.integer(row_ids %in% ulcer_rows$rowId)
-
   if (length(unique(ages)) < 2L) {
     .nsaid_outcome_abort(
       "Age covariate %s has no variation in the population; the age adjustment term is degenerate and unestimable.",
       age_id
     )
   }
-  if (length(unique(ulcer)) < 2L) {
-    .nsaid_outcome_abort(
-      "Prior ulcer covariate %s has no variation in the population; the ulcer adjustment term is degenerate and unestimable.",
-      ulcer_id
-    )
-  }
-  for (level in c(0L, 1L)) {
-    if (!any(outcome_count == 1 & ulcer == level)) {
-      .nsaid_outcome_abort(
-        "Prior ulcer covariate %s has no recorded GI bleeding events in level %d; the ulcer adjustment term is unestimable.",
-        ulcer_id, level
-      )
-    }
-  }
-  design <- cbind(
-    intercept = 1, treatment = treatment,
-    age = (ages - mean(ages)) / stats::sd(ages), prior_ulcer = ulcer
-  )
-  if (qr(design)$rank < ncol(design)) {
-    .nsaid_outcome_abort(
-      "Adjustment design matrix (intercept, treatment, age covariate %s, prior ulcer covariate %s) is not full rank; age or ulcer is collinear or degenerate.",
-      age_id, ulcer_id
-    )
-  }
   age_mean <- mean(ages)
   age_sd <- stats::sd(ages)
   age_max <- max(ages)
+  if (!is.finite(age_mean) || !is.finite(age_sd) || age_sd <= 0 ||
+      !is.finite(age_max) || age_max <= 0) {
+    .nsaid_outcome_abort(
+      "Age covariate %s must have finite positive variation for standardized adjustment (mean %s, sd %s, max %s).",
+      age_id, age_mean, age_sd, age_max
+    )
+  }
+  age_std <- (ages - age_mean) / age_sd
+
+  binary_matrix <- matrix(
+    0,
+    nrow = length(row_ids),
+    ncol = length(binary_names),
+    dimnames = list(NULL, binary_names)
+  )
+  for (term in binary_names) {
+    cov_id <- planned_ids[[term]]
+    node <- planned_nodes[[term]]
+    cov_rows <- covariates[covariates$covariateId == cov_id, , drop = FALSE]
+    values <- cov_rows$covariateValue
+    bad_binary <- if (is.numeric(values)) {
+      which(!is.finite(values) | values != 1)
+    } else {
+      seq_along(values)
+    }
+    if (length(bad_binary) > 0L) {
+      i <- bad_binary[[1L]]
+      observed <- if (is.numeric(values)) {
+        format(values[[i]], trim = TRUE, scientific = FALSE)
+      } else {
+        as.character(values[[i]])
+      }
+      .nsaid_outcome_abort(
+        "Binary Capr covariate for term '%s' (node '%s', covariateId %s) must have value 1 for every emitted row; observed %s for rowId %s.",
+        term, node, format(cov_id, trim = TRUE, scientific = FALSE),
+        observed, as.character(cov_rows$rowId[[i]])
+      )
+    }
+    x_j <- as.integer(row_ids %in% cov_rows$rowId)
+    if (length(unique(x_j)) < 2L) {
+      .nsaid_outcome_abort(
+        "Binary Capr covariate for term '%s' (node '%s', covariateId %s) has no variation in the population (constant level %d); the adjustment term is degenerate and unestimable.",
+        term, node, format(cov_id, trim = TRUE, scientific = FALSE),
+        unique(x_j)[[1L]]
+      )
+    }
+    for (level in c(0L, 1L)) {
+      if (!any(outcome_count == 1 & x_j == level)) {
+        .nsaid_outcome_abort(
+          "Binary Capr covariate for term '%s' (node '%s', covariateId %s) has no recorded GI bleeding events in level %d; the adjustment term is unestimable (monotone likelihood / separation).",
+          term, node, format(cov_id, trim = TRUE, scientific = FALSE), level
+        )
+      }
+    }
+    binary_matrix[, term] <- as.numeric(x_j)
+  }
+
+  design <- cbind(
+    intercept = 1,
+    treatment = as.numeric(treatment),
+    age = age_std,
+    binary_matrix
+  )
+  design_rank <- qr(design)$rank
+  if (design_rank < ncol(design)) {
+    planned_label <- paste(
+      sprintf(
+        "%s=%s",
+        names(planned_ids),
+        vapply(
+          unname(planned_ids),
+          function(value) format(value, trim = TRUE, scientific = FALSE),
+          character(1)
+        )
+      ),
+      collapse = ", "
+    )
+    .nsaid_outcome_abort(
+      "Adjustment design matrix (intercept, treatment, age covariate %s, binary terms [%s]) is not full rank (rank %d of %d); planned adjustment terms [%s] are collinear or degenerate.",
+      format(planned_ids[["age"]], trim = TRUE, scientific = FALSE),
+      paste(binary_names, collapse = ", "),
+      as.integer(design_rank), as.integer(ncol(design)), planned_label
+    )
+  }
+
   X_std <- cbind(
     treatment = as.numeric(treatment),
-    age = (ages - age_mean) / age_sd,
-    prior_ulcer = as.numeric(ulcer)
+    age = age_std,
+    binary_matrix
   )
-  colnames(X_std) <- c("treatment", "age", "prior_ulcer")
+  colnames(X_std) <- c("treatment", "age", binary_names)
   time <- as.numeric(survival_time)
   status <- as.integer(outcome_count)
 
-  info0_adj <- .eval_breslow_cox(numeric(3L), X_std, time, status)$info
+  info0_adj <- .eval_breslow_cox(
+    numeric(ncol(X_std)), X_std, time, status
+  )$info
   .check_positive_definite_info(
     info0_adj, colnames(X_std),
     "Adjusted Cox model event risk-set information (beta = 0)",
     min_eig = 1e-8, min_ratio = 1e-8
   )
   info0_crude <- .eval_breslow_cox(
-    0, X_std[, 1L, drop = FALSE], time, status
+    numeric(1L), X_std[, "treatment", drop = FALSE], time, status
   )$info
   .check_positive_definite_info(
     info0_crude, "treatment",
@@ -329,6 +594,10 @@
 
   list(
     planned_ids = planned_ids,
+    planned_nodes = planned_nodes,
+    binary_names = binary_names,
+    follow_up_mode = follow_up_mode,
+    risk_window_start = risk_window_start,
     time = time,
     status = status,
     X_std = X_std,
@@ -417,33 +686,62 @@ resolve_nsaid_cox_covariates <- function(study) {
   for (warning_text in captured_warnings) {
     hits <- regmatches(
       warning_text,
-      gregexpr("before variable\\s+([0-9]+)", warning_text,
-        ignore.case = TRUE, perl = TRUE)
+      gregexpr(
+        "variable[[:space:]]+([0-9]+(?:[[:space:],]+[0-9]+)*)",
+        warning_text,
+        ignore.case = TRUE, perl = TRUE
+      )
     )[[1L]]
     for (hit in hits) {
-      index <- suppressWarnings(as.integer(
-        sub("^.*?([0-9]+)\\s*$", "\\1", hit)
+      index_text <- sub(
+        "^.*?variable[[:space:]]+", "", hit,
+        ignore.case = TRUE, perl = TRUE
+      )
+      index_values <- suppressWarnings(as.integer(
+        strsplit(index_text, "[[:space:],]+", perl = TRUE)[[1L]]
       ))
-      if (!is.na(index) && index >= 1L && index <= p) {
-        flagged_terms <- c(flagged_terms, terms[[index]])
+      index_values <- index_values[
+        !is.na(index_values) & index_values >= 1L & index_values <= p
+      ]
+      if (length(index_values) > 0L) {
+        flagged_terms <- c(flagged_terms, terms[index_values])
+      }
+    }
+  }
+  if (!is.null(fit)) {
+    fit_coefficients <- tryCatch(
+      as.numeric(stats::coef(fit)),
+      error = function(error) numeric(0)
+    )
+    if (length(fit_coefficients) == p) {
+      nonfinite_terms <- terms[!is.finite(fit_coefficients)]
+      if (length(nonfinite_terms) > 0L) {
+        flagged_terms <- c(flagged_terms, nonfinite_terms)
       }
     }
   }
   flagged_terms <- unique(flagged_terms)
+  format_term_text <- function(flagged) {
+    if (length(flagged) > 0L) {
+      sprintf(" for covariate(s) [%s]", paste(flagged, collapse = ", "))
+    } else if (length(terms) > 0L) {
+      sprintf(
+        " for model term(s) [%s] (the failure did not identify a specific coefficient)",
+        paste(terms, collapse = ", ")
+      )
+    } else {
+      ""
+    }
+  }
 
   if (is.null(fit) || length(captured_warnings) > 0L) {
     captured_text <- c(
       if (!is.null(captured_error)) captured_error else character(0),
       captured_warnings
     )
-    term_text <- if (length(flagged_terms) > 0L) {
-      sprintf(" for covariate(s) [%s]", paste(flagged_terms, collapse = ", "))
-    } else {
-      ""
-    }
     .nsaid_outcome_abort(
       "%s Cox model failed independent Breslow finite-MLE validation%s: risk-set separation / monotone likelihood / non-convergence / singular information; the fit is unidentifiable or has no finite maximum. Captured: %s",
-      label, term_text,
+      label, format_term_text(flagged_terms),
       if (length(captured_text) > 0L) paste(captured_text, collapse = "; ") else "<no detail>"
     )
   }
@@ -459,14 +757,9 @@ resolve_nsaid_cox_covariates <- function(study) {
       character(0)
     }
     if (length(bad_terms) > 0L) flagged_terms <- unique(c(flagged_terms, bad_terms))
-    term_text <- if (length(flagged_terms) > 0L) {
-      sprintf(" for covariate(s) [%s]", paste(flagged_terms, collapse = ", "))
-    } else {
-      ""
-    }
     .nsaid_outcome_abort(
       "%s Cox model failed independent Breslow finite-MLE validation%s: non-finite or missing coefficients from non-convergence or risk-set separation / monotone likelihood.",
-      label, term_text
+      label, format_term_text(flagged_terms)
     )
   }
   beta_ref <- stats::setNames(beta_values, terms)
@@ -475,14 +768,9 @@ resolve_nsaid_cox_covariates <- function(study) {
   if (!is.matrix(variance_matrix) ||
       !identical(dim(variance_matrix), c(p, p)) ||
       any(!is.finite(variance_matrix))) {
-    term_text <- if (length(flagged_terms) > 0L) {
-      sprintf(" for covariate(s) [%s]", paste(flagged_terms, collapse = ", "))
-    } else {
-      ""
-    }
     .nsaid_outcome_abort(
       "%s Cox model failed independent Breslow finite-MLE validation%s: non-finite or singular coefficient variance matrix (non-convergence or singular information).",
-      label, term_text
+      label, format_term_text(flagged_terms)
     )
   }
 
@@ -583,13 +871,101 @@ resolve_nsaid_cox_covariates <- function(study) {
 
 .verify_nsaid_cox_fit_against_reference <- function(
     model, label, expected_covariate_ids, reference, log_hr, log_lb, log_ub) {
-  if (!is.list(reference) || is.null(reference$beta) ||
-      is.null(reference$loglik) || is.null(reference$beta[["treatment"]])) {
+  if (!is.list(reference)) {
     .nsaid_outcome_abort(
-      "%s Cox model reference must contain named treatment beta and loglik.",
+      "%s Cox model reference must be a list containing beta, loglik, X, time, status, and n_events.",
       label
     )
   }
+  reference_beta_names <- names(reference$beta)
+  if (!is.numeric(reference$beta) || is.null(reference_beta_names) ||
+      anyNA(reference_beta_names) ||
+      any(!nzchar(reference_beta_names)) ||
+      anyDuplicated(reference_beta_names) > 0L ||
+      !("treatment" %in% reference_beta_names)) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference beta must be named numeric values containing treatment.",
+      label
+    )
+  }
+  reference_treatment_value <- reference$beta[["treatment"]]
+  if (!is.numeric(reference_treatment_value) ||
+      length(reference_treatment_value) != 1L ||
+      is.na(reference_treatment_value) ||
+      !is.finite(reference_treatment_value)) {
+    .nsaid_outcome_abort(
+      "%s Cox model independent Breslow reference treatment coefficient must be one finite numeric value.",
+      label
+    )
+  }
+  if (!is.numeric(reference$loglik) || length(reference$loglik) != 1L ||
+      is.na(reference$loglik) || !is.finite(reference$loglik)) {
+    .nsaid_outcome_abort(
+      "%s Cox model independent Breslow reference log-likelihood must be one finite numeric value.",
+      label
+    )
+  }
+  if (!is.matrix(reference$X) || !is.numeric(reference$X) ||
+      nrow(reference$X) < 1L || ncol(reference$X) < 1L ||
+      any(!is.finite(reference$X))) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference must contain a finite numeric design matrix X.",
+      label
+    )
+  }
+  reference_terms <- colnames(reference$X)
+  if (is.null(reference_terms) || anyNA(reference_terms) ||
+      any(!nzchar(reference_terms)) ||
+      anyDuplicated(reference_terms) > 0L) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference design matrix must have unique, nonempty column names.",
+      label
+    )
+  }
+  if (!identical(reference_terms[[1L]], "treatment")) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference design matrix must place treatment in the first column for profile-likelihood verification; observed [%s].",
+      label, paste(reference_terms, collapse = ", ")
+    )
+  }
+  if (!is.numeric(reference$time) ||
+      length(reference$time) != nrow(reference$X) ||
+      anyNA(reference$time) || any(!is.finite(reference$time)) ||
+      any(reference$time <= 0)) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference time must contain finite positive values matching the design matrix rows.",
+      label
+    )
+  }
+  if (!is.numeric(reference$status) ||
+      length(reference$status) != nrow(reference$X) ||
+      anyNA(reference$status) || any(!is.finite(reference$status)) ||
+      !all(reference$status %in% c(0, 1))) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference status must contain binary finite values matching the design matrix rows.",
+      label
+    )
+  }
+  reference_n_events <- reference$n_events
+  if (!is.numeric(reference_n_events) || length(reference_n_events) != 1L ||
+      is.na(reference_n_events) || !is.finite(reference_n_events) ||
+      reference_n_events < 0 ||
+      reference_n_events != floor(reference_n_events)) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference n_events must be one nonnegative whole number.",
+      label
+    )
+  }
+  reference_status_events <- sum(reference$status)
+  if (!isTRUE(reference_n_events == reference_status_events)) {
+    .nsaid_outcome_abort(
+      "%s Cox model reference n_events (%s) must equal the number of events in reference$status (%s).",
+      label,
+      format(reference_n_events, trim = TRUE, scientific = FALSE),
+      format(reference_status_events, trim = TRUE, scientific = FALSE)
+    )
+  }
+  reference_n_events <- as.numeric(reference_n_events)
   model_loglik <- model$outcomeModelLogLikelihood
   if (!is.numeric(model_loglik) || length(model_loglik) != 1L ||
       is.na(model_loglik) || !is.finite(model_loglik)) {
@@ -599,12 +975,6 @@ resolve_nsaid_cox_covariates <- function(study) {
     )
   }
   reference_loglik <- as.numeric(reference$loglik)
-  if (!is.finite(reference_loglik)) {
-    .nsaid_outcome_abort(
-      "%s Cox model independent Breslow reference log-likelihood is non-finite.",
-      label
-    )
-  }
   loglik_tolerance <- 1e-4 * max(1, abs(reference_loglik))
   if (abs(model_loglik - reference_loglik) > loglik_tolerance) {
     .nsaid_outcome_abort(
@@ -614,13 +984,7 @@ resolve_nsaid_cox_covariates <- function(study) {
     )
   }
 
-  reference_treatment <- as.numeric(reference$beta[["treatment"]])
-  if (!is.finite(reference_treatment)) {
-    .nsaid_outcome_abort(
-      "%s Cox model independent Breslow reference treatment coefficient is non-finite.",
-      label
-    )
-  }
+  reference_treatment <- as.numeric(reference_treatment_value)
   treatment_tolerance <- 1e-4 * max(1, abs(reference_treatment))
   if (abs(log_hr - reference_treatment) > treatment_tolerance) {
     .nsaid_outcome_abort(
@@ -630,13 +994,72 @@ resolve_nsaid_cox_covariates <- function(study) {
     )
   }
 
-  if (identical(label, "Adjusted")) {
-    planned_ids <- reference$planned_ids
-    if (is.null(planned_ids) || is.null(names(planned_ids)) ||
-        !all(c("age", "prior_ulcer") %in% names(planned_ids)) ||
-        anyNA(planned_ids[c("age", "prior_ulcer")])) {
+  if (identical(label, "Crude")) {
+    if (length(reference_terms) != 1L ||
+        !identical(reference_terms, "treatment")) {
       .nsaid_outcome_abort(
-        "%s Cox model reference must provide named planned_ids for age and prior_ulcer.",
+        "%s Cox model reference design columns [%s] must be exactly [treatment].",
+        label, paste(reference_terms, collapse = ", ")
+      )
+    }
+    if (length(reference$beta) != 1L ||
+        !identical(reference_beta_names, "treatment")) {
+      .nsaid_outcome_abort(
+        "%s Cox model reference beta must contain exactly the treatment term.",
+        label
+      )
+    }
+  }
+
+  if (identical(label, "Adjusted")) {
+    if (!is.numeric(expected_covariate_ids) ||
+        length(expected_covariate_ids) < 1L ||
+        anyNA(expected_covariate_ids) ||
+        any(!is.finite(expected_covariate_ids)) ||
+        any(expected_covariate_ids <= 0) ||
+        any(expected_covariate_ids != floor(expected_covariate_ids)) ||
+        any(expected_covariate_ids > .Machine$integer.max) ||
+        anyDuplicated(expected_covariate_ids) > 0L) {
+      .nsaid_outcome_abort(
+        "%s Cox model reference verification requires distinct finite positive whole-number expected covariate IDs.",
+        label
+      )
+    }
+    planned_ids <- reference$planned_ids
+    if (is.null(planned_ids) || !is.numeric(planned_ids) ||
+        is.null(names(planned_ids)) || anyNA(names(planned_ids)) ||
+        any(!nzchar(names(planned_ids))) ||
+        anyNA(planned_ids) || any(!is.finite(planned_ids)) ||
+        any(planned_ids <= 0) ||
+        any(planned_ids != floor(planned_ids)) ||
+        any(planned_ids > .Machine$integer.max) ||
+        !("age" %in% names(planned_ids)) ||
+        length(names(planned_ids)) < 2L ||
+        anyDuplicated(names(planned_ids)) > 0L ||
+        anyDuplicated(planned_ids) > 0L ||
+        length(planned_ids) != length(expected_covariate_ids) ||
+        !setequal(
+          as.integer(unname(planned_ids)),
+          as.integer(expected_covariate_ids)
+        )) {
+      .nsaid_outcome_abort(
+        "%s Cox model reference must provide named distinct planned_ids containing 'age' and at least one binary term matching expected covariate IDs [%s].",
+        label, paste(as.character(expected_covariate_ids), collapse = ", ")
+      )
+    }
+    binary_names <- if (!is.null(reference$binary_names)) {
+      reference$binary_names
+    } else {
+      setdiff(names(planned_ids), "age")
+    }
+    if (!is.character(binary_names) || length(binary_names) < 1L ||
+        anyNA(binary_names) || any(!nzchar(binary_names)) ||
+        anyDuplicated(binary_names) > 0L ||
+        !all(binary_names %in% names(planned_ids)) ||
+        "age" %in% binary_names || "treatment" %in% binary_names ||
+        !setequal(names(planned_ids), c("age", binary_names))) {
+      .nsaid_outcome_abort(
+        "%s Cox model reference binary_names must be a nonempty set of named planned_ids terms excluding 'age' and 'treatment'.",
         label
       )
     }
@@ -653,35 +1076,83 @@ resolve_nsaid_cox_covariates <- function(study) {
     }
     coefficients <- model$outcomeModelCoefficients
     age_key <- as.character(planned_ids[["age"]])
-    ulcer_key <- as.character(planned_ids[["prior_ulcer"]])
-    if (is.null(coefficients) || is.null(names(coefficients)) ||
-        !all(c(age_key, ulcer_key) %in% names(coefficients))) {
+    binary_keys <- vapply(
+      binary_names,
+      function(term) as.character(planned_ids[[term]]),
+      character(1)
+    )
+    required_keys <- c(age = age_key, binary_keys)
+    coefficient_names <- names(coefficients)
+    if (!is.numeric(coefficients) || is.null(coefficient_names) ||
+        anyNA(coefficient_names) || any(!nzchar(coefficient_names)) ||
+        anyDuplicated(coefficient_names) > 0L) {
       .nsaid_outcome_abort(
-        "%s Cox model is missing reference-mapped coefficient(s) for covariate IDs age %s and/or prior_ulcer %s.",
-        label, age_key, ulcer_key
+        "%s Cox model coefficients must be named numeric values for reference mapping.",
+        label
       )
+    }
+    missing_keys <- setdiff(required_keys, coefficient_names)
+    if (length(missing_keys) > 0L) {
+      .nsaid_outcome_abort(
+        "%s Cox model is missing reference-mapped coefficient(s) for covariate ID(s) [%s] (terms: %s).",
+        label,
+        paste(as.character(missing_keys), collapse = ", "),
+        paste(names(required_keys), collapse = ", ")
+      )
+    }
+    coefficient_lookup <- stats::setNames(
+      numeric(length(required_keys)), names(required_keys)
+    )
+    for (term in names(required_keys)) {
+      key <- required_keys[[term]]
+      value <- coefficients[[key]]
+      if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
+          !is.finite(value)) {
+        .nsaid_outcome_abort(
+          "%s Cox model coefficient for covariate ID %s (term '%s') must be one finite numeric value.",
+          label, key, term
+        )
+      }
+      coefficient_lookup[[term]] <- as.numeric(value)
     }
     beta_cm_std <- c(
       treatment = log_hr,
-      age = unname(coefficients[[age_key]]) * (age_sd / age_max),
-      prior_ulcer = unname(coefficients[[ulcer_key]])
+      age = unname(coefficient_lookup[["age"]]) * (age_sd / age_max)
     )
-    reference_terms <- colnames(reference$X)
-    if (is.null(reference_terms) ||
-        !all(names(beta_cm_std) %in% reference_terms) ||
-        !all(reference_terms %in% names(beta_cm_std))) {
+    for (term in binary_names) {
+      beta_cm_std[[term]] <- unname(coefficient_lookup[[term]])
+    }
+    if (length(reference_terms) != length(beta_cm_std) ||
+        !setequal(reference_terms, names(beta_cm_std))) {
       .nsaid_outcome_abort(
         "%s Cox model reference design columns [%s] must match standardized terms [%s].",
-        label, paste(reference_terms, collapse = ", "),
+        label,
+        paste(reference_terms, collapse = ", "),
+        paste(names(beta_cm_std), collapse = ", ")
+      )
+    }
+    if (length(reference$beta) != length(beta_cm_std) ||
+        !setequal(reference_beta_names, names(beta_cm_std))) {
+      .nsaid_outcome_abort(
+        "%s Cox model reference beta terms [%s] must match standardized terms [%s].",
+        label,
+        paste(reference_beta_names, collapse = ", "),
         paste(names(beta_cm_std), collapse = ", ")
       )
     }
     beta_cm_std <- beta_cm_std[reference_terms]
     for (term in names(beta_cm_std)) {
-      reference_value <- as.numeric(reference$beta[[term]])
+      reference_value <- reference$beta[[term]]
+      if (!is.numeric(reference_value) || length(reference_value) != 1L ||
+          is.na(reference_value) || !is.finite(reference_value)) {
+        .nsaid_outcome_abort(
+          "%s Cox model reference coefficient for term '%s' must be one finite numeric value.",
+          label, term
+        )
+      }
+      reference_value <- as.numeric(reference_value)
       tolerance <- 1e-3 * max(1, abs(reference_value))
       if (!is.finite(beta_cm_std[[term]]) ||
-          !is.finite(reference_value) ||
           abs(beta_cm_std[[term]] - reference_value) > tolerance) {
         .nsaid_outcome_abort(
           "%s Cox model rescaled Cyclops coefficient for term '%s' (%.6g) disagrees with the independent Breslow reference coefficient (%.6g) (difference %.6g, tolerance %.6g).",
@@ -694,7 +1165,7 @@ resolve_nsaid_cox_covariates <- function(study) {
     evaluated_cm <- .eval_breslow_cox(
       beta_cm_std, reference$X, reference$time, reference$status
     )
-    score_tolerance <- 1e-3 * max(1, reference$n_events)
+    score_tolerance <- 1e-3 * max(1, reference_n_events)
     max_score <- max(abs(evaluated_cm$score))
     if (!is.finite(max_score) || max_score > score_tolerance) {
       .nsaid_outcome_abort(
@@ -724,17 +1195,53 @@ resolve_nsaid_cox_covariates <- function(study) {
 }
 
 summarize_nsaid_cox_fit <- function(
-    model, label, expected_covariate_ids, arm_summary, reference = NULL) {
+    model, label, expected_covariate_ids, arm_summary, reference = NULL,
+    follow_up_mode = "on_treatment", risk_window_start = 1L) {
   if (!is.character(label) || length(label) != 1L || !label %in% c("Adjusted", "Crude")) {
     .nsaid_outcome_abort("label must be either 'Adjusted' or 'Crude'.")
   }
-  expected_count <- if (label == "Adjusted") 2L else 0L
-  if (length(expected_covariate_ids) != expected_count || anyNA(expected_covariate_ids) ||
-      anyDuplicated(expected_covariate_ids) > 0L) {
-    .nsaid_outcome_abort(
-      "%s model requires %d distinct expected adjustment covariate ID(s); found %d.",
-      label, expected_count, length(expected_covariate_ids)
-    )
+  validated_mode <- .nsaid_outcome_validate_follow_up_mode(follow_up_mode)
+  validated_risk_start <- .nsaid_outcome_validate_risk_window_start(
+    risk_window_start
+  )
+  if (identical(label, "Crude")) {
+    if (length(expected_covariate_ids) != 0L) {
+      .nsaid_outcome_abort(
+        "%s model requires 0 expected adjustment covariate IDs; found %d.",
+        label, length(expected_covariate_ids)
+      )
+    }
+    expected_ids <- integer(0L)
+  } else {
+    if (!is.numeric(expected_covariate_ids) ||
+        length(expected_covariate_ids) < 1L ||
+        anyNA(expected_covariate_ids) ||
+        any(!is.finite(expected_covariate_ids)) ||
+        any(expected_covariate_ids <= 0) ||
+        any(expected_covariate_ids != floor(expected_covariate_ids)) ||
+        any(expected_covariate_ids > .Machine$integer.max)) {
+      .nsaid_outcome_abort(
+        "%s model requires at least one finite positive whole-number expected adjustment covariate ID within integer range; found %s.",
+        label,
+        if (length(expected_covariate_ids) == 0L) {
+          "<none>"
+        } else {
+          paste(as.character(expected_covariate_ids), collapse = ", ")
+        }
+      )
+    }
+    duplicate_index <- which(duplicated(expected_covariate_ids))
+    if (length(duplicate_index) > 0L) {
+      .nsaid_outcome_abort(
+        "%s model requires distinct expected adjustment covariate IDs; duplicate %s found.",
+        label,
+        format(
+          expected_covariate_ids[[duplicate_index[[1L]]]],
+          trim = TRUE, scientific = FALSE
+        )
+      )
+    }
+    expected_ids <- as.integer(expected_covariate_ids)
   }
   arms <- .nsaid_outcome_arms(arm_summary)
   arm_context <- paste(
@@ -759,14 +1266,14 @@ summarize_nsaid_cox_fit <- function(
       !is.finite(treatment_id) || treatment_id != floor(treatment_id)) {
     .nsaid_outcome_abort("%s Cox model has an invalid outcomeModelTreatmentVarId.", label)
   }
-  if (any(treatment_id == expected_covariate_ids)) {
+  if (any(treatment_id == expected_ids)) {
     .nsaid_outcome_abort(
       "%s Cox model treatment term ID %s conflicts with a planned adjustment covariate ID [%s].",
-      label, treatment_id, paste(expected_covariate_ids, collapse = ", ")
+      label, treatment_id, paste(expected_ids, collapse = ", ")
     )
   }
   treatment_key <- as.character(treatment_id)
-  expected_keys <- c(treatment_key, as.character(expected_covariate_ids))
+  expected_keys <- c(treatment_key, as.character(expected_ids))
   coefficients <- model$outcomeModelCoefficients
   coefficient_names <- names(coefficients)
   duplicate_terms <- unique(coefficient_names[duplicated(coefficient_names)])
@@ -898,7 +1405,40 @@ summarize_nsaid_cox_fit <- function(
         paste(missing_fields, collapse = ", ")
       )
     }
-    for (covariate_id in expected_covariate_ids) {
+    covariate_ids <- main_effects$covariateId
+    if (!is.numeric(covariate_ids) || length(covariate_ids) < 1L ||
+        anyNA(covariate_ids) || any(!is.finite(covariate_ids)) ||
+        any(covariate_ids <= 0) ||
+        any(covariate_ids != floor(covariate_ids)) ||
+        any(covariate_ids > .Machine$integer.max) ||
+        anyDuplicated(covariate_ids) > 0L) {
+      .nsaid_outcome_abort(
+        "%s Cox model outcomeModelmainEffectEstimates covariateId must contain distinct finite positive whole-number IDs with no duplicate covariate IDs; observed [%s].",
+        label,
+        if (length(covariate_ids) == 0L) {
+          "<missing>"
+        } else {
+          paste(as.character(covariate_ids), collapse = ", ")
+        }
+      )
+    }
+    observed_main_ids <- as.integer(covariate_ids)
+    missing_main_ids <- expected_ids[!(expected_ids %in% observed_main_ids)]
+    unexpected_main_ids <- observed_main_ids[
+      !(observed_main_ids %in% expected_ids)
+    ]
+    if (length(missing_main_ids) > 0L ||
+        length(unexpected_main_ids) > 0L ||
+        length(observed_main_ids) != length(expected_ids)) {
+      .nsaid_outcome_abort(
+        "%s Cox model outcomeModelmainEffectEstimates covariateId set must match planned IDs [%s] exactly; missing [%s], unexpected [%s].",
+        label,
+        paste(expected_ids, collapse = ", "),
+        paste(missing_main_ids, collapse = ", "),
+        paste(unexpected_main_ids, collapse = ", ")
+      )
+    }
+    for (covariate_id in expected_ids) {
       matches <- which(
         !is.na(main_effects$covariateId) &
           as.character(main_effects$covariateId) == as.character(covariate_id)
@@ -953,11 +1493,44 @@ summarize_nsaid_cox_fit <- function(
     }
   }
 
+  treatment_estimate <- model$outcomeModelTreatmentEstimate
+  if (!is.data.frame(treatment_estimate) ||
+      nrow(treatment_estimate) != 1L ||
+      !("seLogRr" %in% names(treatment_estimate))) {
+    .nsaid_outcome_abort(
+      "%s Cox model outcomeModelTreatmentEstimate must be a one-row data.frame containing seLogRr.",
+      label
+    )
+  }
+  se_column <- treatment_estimate$seLogRr
+  if (length(se_column) != 1L || !is.numeric(se_column) ||
+      is.na(se_column) || !is.finite(se_column) || se_column <= 0) {
+    .nsaid_outcome_abort(
+      "%s Cox model outcomeModelTreatmentEstimate$seLogRr must be one finite positive numeric value; observed %s.",
+      label,
+      if (length(se_column) == 0L) {
+        "<missing>"
+      } else {
+        paste(as.character(se_column), collapse = ", ")
+      }
+    )
+  }
+  se_log_hr <- as.double(se_column)
+  expected_se <- (log_ub - log_lb) / (2 * stats::qnorm(0.975))
+  se_tolerance <- 1e-6 * max(1, expected_se)
+  if (abs(se_log_hr - expected_se) > se_tolerance) {
+    .nsaid_outcome_abort(
+      "%s Cox model outcomeModelTreatmentEstimate$seLogRr %.8g is inconsistent with the expected width derived from the lower and upper 95%% profile-likelihood confidence interval bounds (expected %.8g, difference %.8g, tolerance %.8g).",
+      label, se_log_hr, expected_se, abs(se_log_hr - expected_se),
+      se_tolerance
+    )
+  }
+
   if (!is.null(reference)) {
     .verify_nsaid_cox_fit_against_reference(
       model = model,
       label = label,
-      expected_covariate_ids = expected_covariate_ids,
+      expected_covariate_ids = expected_ids,
       reference = reference,
       log_hr = log_hr,
       log_lb = log_lb,
@@ -966,8 +1539,15 @@ summarize_nsaid_cox_fit <- function(
   }
 
   data.frame(
-    model = label, hazard_ratio = hazard_ratio, ci_95_lower = ci_lower,
-    ci_95_upper = ci_upper, celecoxib_n = as.integer(arms$n_at_risk[[1L]]),
+    model = label,
+    follow_up_mode = validated_mode,
+    risk_window_start = validated_risk_start,
+    hazard_ratio = as.double(hazard_ratio),
+    ci_95_lower = as.double(ci_lower),
+    ci_95_upper = as.double(ci_upper),
+    log_hr = as.double(log_hr),
+    se_log_hr = as.double(se_log_hr),
+    celecoxib_n = as.integer(arms$n_at_risk[[1L]]),
     celecoxib_events = as.integer(arms$n_events[[1L]]),
     comparator_n = as.integer(arms$n_at_risk[[2L]]),
     comparator_events = as.integer(arms$n_events[[2L]]),
@@ -986,6 +1566,7 @@ fit_nsaid_outcome_models <- function(study) {
     label = "Adjusted"
   )
   adjusted_reference$planned_ids <- design$planned_ids
+  adjusted_reference$binary_names <- design$binary_names
   adjusted_reference$age_sd <- design$age_sd
   adjusted_reference$age_max <- design$age_max
   crude_reference <- .fit_breslow_cox_reference(
@@ -1009,31 +1590,40 @@ fit_nsaid_outcome_models <- function(study) {
   }
 
   adjusted_model <- CohortMethod::fitOutcomeModel(
-    population = study$population,
-    cohortMethodData = study$cohort_method_data,
+    population = study[["population"]],
+    cohortMethodData = study[["cohort_method_data"]],
     fitOutcomeModelArgs = make_args(use_covariates = TRUE, include_covariate_ids = expected_ids)
   )
   adjusted_estimate <- summarize_nsaid_cox_fit(
     model = adjusted_model,
     label = "Adjusted",
     expected_covariate_ids = expected_ids,
-    arm_summary = study$arm_summary,
-    reference = adjusted_reference
+    arm_summary = study[["arm_summary"]],
+    reference = adjusted_reference,
+    follow_up_mode = design$follow_up_mode,
+    risk_window_start = design$risk_window_start
   )
 
   crude_model <- CohortMethod::fitOutcomeModel(
-    population = study$population,
+    population = study[["population"]],
     fitOutcomeModelArgs = make_args(use_covariates = FALSE)
   )
   crude_estimate <- summarize_nsaid_cox_fit(
     model = crude_model,
     label = "Crude",
     expected_covariate_ids = integer(0),
-    arm_summary = study$arm_summary,
-    reference = crude_reference
+    arm_summary = study[["arm_summary"]],
+    reference = crude_reference,
+    follow_up_mode = design$follow_up_mode,
+    risk_window_start = design$risk_window_start
   )
 
   estimates <- rbind(adjusted_estimate, crude_estimate)
   rownames(estimates) <- NULL
-  list(estimates = estimates, arm_summary = study$arm_summary)
+  list(
+    estimates = estimates,
+    arm_summary = study[["arm_summary"]],
+    adjusted_model = adjusted_model,
+    crude_model = crude_model
+  )
 }
