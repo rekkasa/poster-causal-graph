@@ -35,6 +35,32 @@ coerce_population_size <- function(value, label) {
   as.integer(value)
 }
 
+coerce_persistence_gap_days <- function(
+    value,
+    label = "persistence_gap_days") {
+  if (!is.numeric(value) ||
+      length(value) != 1L ||
+      is.na(value) ||
+      !is.finite(value)) {
+    stop_with(
+      glue::glue(
+        "{label} must be a finite nonnegative whole number."
+      )
+    )
+  }
+  if (value < 0 ||
+      value != floor(value) ||
+      value > .Machine$integer.max) {
+    stop_with(
+      glue::glue(
+        "{label} must be a nonnegative whole number no larger than ",
+        "{.Machine$integer.max}."
+      )
+    )
+  }
+  as.integer(value)
+}
+
 read_simulation_config <- function(
     config_path = "config/simulation.yaml") {
   if (!is.character(config_path) ||
@@ -904,6 +930,126 @@ validate_follow_up_rows <- function(con, table_name) {
   invisible(TRUE)
 }
 
+validate_on_treatment_rows <- function(con, table_name) {
+  checks <- list(
+    "one row per person" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM (
+         SELECT person_id
+         FROM {table_name}
+         GROUP BY person_id
+         HAVING COUNT(*) > 1
+       ) AS duplicate_people"
+    ),
+    "required fields are non-null" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE person_id IS NULL
+          OR cohort_definition_id IS NULL
+          OR arm IS NULL
+          OR index_date IS NULL
+          OR age_years IS NULL
+          OR observation_end_date IS NULL
+          OR first_era_end_date IS NULL
+          OR available_follow_up_end_date IS NULL
+          OR follow_up_status IS NULL
+          OR prior_peptic_ulcer IS NULL
+          OR prior_gi_bleed IS NULL
+          OR prior_hypertension IS NULL
+          OR prior_cad IS NULL"
+    ),
+    "arm and cohort identifier agree" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE arm NOT IN ('celecoxib', 'non_selective_nsaid')
+          OR (arm = 'celecoxib' AND cohort_definition_id <> 1)
+          OR (arm = 'non_selective_nsaid' AND cohort_definition_id <> 2)"
+    ),
+    "follow-up status is recognized" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE follow_up_status NOT IN (
+         'recorded_gi_bleed',
+         'recorded_death_without_bleed',
+         'observation_ended_without_recorded_event',
+         'treatment_ended_without_recorded_event'
+       )"
+    ),
+    "on-treatment follow-up interval is valid" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE observation_end_date < index_date
+          OR first_era_end_date < index_date
+          OR available_follow_up_end_date < index_date
+          OR available_follow_up_end_date > first_era_end_date
+          OR available_follow_up_end_date > observation_end_date"
+    ),
+    "recorded death does not precede index" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE recorded_death_date IS NOT NULL
+         AND recorded_death_date < index_date"
+    ),
+    "recorded bleed lies in days 1 to follow-up end" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE recorded_gi_bleed_date IS NOT NULL
+         AND (
+           recorded_gi_bleed_date <= index_date
+           OR recorded_gi_bleed_date > available_follow_up_end_date
+         )"
+    ),
+    "event status agrees with event date" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE (follow_up_status = 'recorded_gi_bleed'
+              AND recorded_gi_bleed_date IS NULL)
+          OR (follow_up_status <> 'recorded_gi_bleed'
+              AND recorded_gi_bleed_date IS NOT NULL)"
+    ),
+    "available end follows the date rule" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE available_follow_up_end_date IS DISTINCT FROM LEAST(
+         first_era_end_date,
+         observation_end_date,
+         COALESCE(recorded_death_date, first_era_end_date)
+       )"
+    ),
+    "status follows the ordered classification" = glue::glue(
+      "SELECT COUNT(*) AS n
+       FROM {table_name}
+       WHERE follow_up_status IS DISTINCT FROM (
+         CASE
+           WHEN recorded_gi_bleed_date IS NOT NULL
+             THEN 'recorded_gi_bleed'
+           WHEN recorded_death_date IS NOT NULL
+             AND recorded_death_date <= first_era_end_date
+             AND recorded_death_date <= observation_end_date
+             THEN 'recorded_death_without_bleed'
+           WHEN observation_end_date < first_era_end_date
+             THEN 'observation_ended_without_recorded_event'
+           ELSE 'treatment_ended_without_recorded_event'
+         END
+       )"
+    )
+  )
+
+  for (check_name in names(checks)) {
+    rows <- DBI::dbGetQuery(con, checks[[check_name]])
+    n_bad <- as.numeric(rows$n[[1L]])
+    if (!is.na(n_bad) && n_bad > 0) {
+      stop_with(
+        glue::glue(
+          "Recorded on-treatment validation failed for {table_name}: ",
+          "{check_name} ({n_bad} row(s))."
+        )
+      )
+    }
+  }
+  invisible(TRUE)
+}
+
 create_observation_spells <- function(con) {
   if (!inherits(con, "DBIConnection") || !DBI::dbIsValid(con)) {
     stop_with("create_observation_spells() requires an open DuckDB connection.")
@@ -968,7 +1114,11 @@ create_observation_spells <- function(con) {
   invisible(NULL)
 }
 
-build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
+build_recorded_cohorts <- function(
+    con,
+    calendar_start,
+    calendar_end,
+    persistence_gap_days = 60L) {
   if (!inherits(con, "DBIConnection") || !DBI::dbIsValid(con)) {
     stop_with("build_recorded_cohorts() requires an open DuckDB connection.")
   }
@@ -994,6 +1144,10 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
       )
     )
   }
+  persistence_gap_days <- coerce_persistence_gap_days(
+    value = persistence_gap_days,
+    label = "persistence_gap_days"
+  )
 
   required_tables <- list(
     c("main", "person"),
@@ -1026,24 +1180,41 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
 
   DBI::dbBegin(con)
   committed <- FALSE
-  created_follow_up <- FALSE
   on.exit(
     {
-      if (!committed && DBI::dbIsValid(con)) {
-        try(
-          DBI::dbRollback(con),
-          silent = TRUE
-        )
-        if (created_follow_up &&
-            table_exists(con, "results", "nsaid_follow_up")) {
-          try(
-            DBI::dbExecute(
-              con,
-              "DROP TABLE IF EXISTS results.nsaid_follow_up"
-            ),
-            silent = TRUE
+      if (!committed) {
+        report_rollback_failure <- function(condition) {
+          tryCatch(
+            {
+              rollback_message <- as.character(
+                glue::glue(
+                  "Recorded cohort rollback failed: ",
+                  "{conditionMessage(condition)}"
+                )
+              )
+              writeLines(
+                text = rollback_message,
+                con = stderr()
+              )
+            },
+            error = function(diagnostic_error) invisible(NULL),
+            warning = function(diagnostic_warning) invisible(NULL)
           )
+          invisible(NULL)
         }
+        tryCatch(
+          {
+            if (DBI::dbIsValid(con)) {
+              tryCatch(
+                DBI::dbRollback(con),
+                error = report_rollback_failure,
+                warning = report_rollback_failure
+              )
+            }
+          },
+          error = report_rollback_failure,
+          warning = report_rollback_failure
+        )
       }
     },
     add = TRUE
@@ -1064,21 +1235,37 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
       )
     }
   }
-  if (table_exists(con, "results", "nsaid_follow_up")) {
-    rows <- DBI::dbGetQuery(
-      con,
-      "SELECT COUNT(*) AS n FROM results.nsaid_follow_up"
-    )
-    n_existing <- as.numeric(rows$n[[1L]])
-    if (!is.na(n_existing) && n_existing > 0) {
-      stop_with(
-        glue::glue(
-          "Existing nonempty results.nsaid_follow_up ",
-          "({n_existing} row(s)); refusing to overwrite it."
+  for (result_table in c(
+    "nsaid_follow_up",
+    "nsaid_on_treatment",
+    "cohort_on_treatment"
+  )) {
+    if (table_exists(con, "results", result_table)) {
+      qualified_table <- as.character(
+        glue::glue("results.{result_table}")
+      )
+      rows <- DBI::dbGetQuery(
+        con,
+        as.character(
+          glue::glue(
+            "SELECT COUNT(*) AS n FROM {qualified_table}"
+          )
         )
       )
+      n_existing <- as.numeric(rows$n[[1L]])
+      if (!is.na(n_existing) && n_existing > 0) {
+        stop_with(
+          glue::glue(
+            "Existing nonempty {qualified_table} ",
+            "({n_existing} row(s)); refusing to overwrite it."
+          )
+        )
+      }
+      DBI::dbExecute(
+        con,
+        as.character(glue::glue("DROP TABLE {qualified_table}"))
+      )
     }
-    DBI::dbExecute(con, "DROP TABLE results.nsaid_follow_up")
   }
 
   DBI::dbExecute(
@@ -1332,7 +1519,7 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
       ON spell.person_id = starts.person_id
     WHERE starts.arm_count = 1
       AND starts.start_date >= CAST(? AS DATE)
-      AND starts.start_date <= CAST(? AS DATE) - 365
+      AND starts.start_date < CAST(? AS DATE)
       AND (
         CAST(
           date_diff(
@@ -1421,6 +1608,50 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
   DBI::dbExecute(
     con,
     "
+    CREATE OR REPLACE TEMP TABLE baseline_flags AS
+    SELECT
+      selected.person_id,
+      MAX(
+        CASE
+          WHEN condition.condition_concept_id = 4027663 THEN 1
+          ELSE 0
+        END
+      ) = 1 AS prior_peptic_ulcer,
+      MAX(
+        CASE
+          WHEN condition.condition_concept_id = 192671 THEN 1
+          ELSE 0
+        END
+      ) = 1 AS prior_gi_bleed,
+      MAX(
+        CASE
+          WHEN condition.condition_concept_id = 320128 THEN 1
+          ELSE 0
+        END
+      ) = 1 AS prior_hypertension,
+      MAX(
+        CASE
+          WHEN condition.condition_concept_id = 317576 THEN 1
+          ELSE 0
+        END
+      ) = 1 AS prior_cad
+    FROM selected_cohort AS selected
+    LEFT JOIN main.condition_occurrence AS condition
+      ON condition.person_id = selected.person_id
+     AND condition.condition_concept_id IN (
+       4027663,
+       192671,
+       320128,
+       317576
+     )
+     AND condition.condition_start_date < selected.index_date
+    GROUP BY selected.person_id
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
     CREATE OR REPLACE TEMP TABLE follow_up_base AS
     SELECT
       selected.person_id,
@@ -1498,51 +1729,6 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
   DBI::dbExecute(
     con,
     "
-    CREATE OR REPLACE TEMP TABLE baseline_flags AS
-    SELECT
-      base.person_id,
-      MAX(
-        CASE
-          WHEN condition.condition_concept_id = 4027663 THEN 1
-          ELSE 0
-        END
-      ) = 1 AS prior_peptic_ulcer,
-      MAX(
-        CASE
-          WHEN condition.condition_concept_id = 192671 THEN 1
-          ELSE 0
-        END
-      ) = 1 AS prior_gi_bleed,
-      MAX(
-        CASE
-          WHEN condition.condition_concept_id = 320128 THEN 1
-          ELSE 0
-        END
-      ) = 1 AS prior_hypertension,
-      MAX(
-        CASE
-          WHEN condition.condition_concept_id = 317576 THEN 1
-          ELSE 0
-        END
-      ) = 1 AS prior_cad
-    FROM follow_up_base AS base
-    LEFT JOIN main.condition_occurrence AS condition
-      ON condition.person_id = base.person_id
-     AND condition.condition_concept_id IN (
-       4027663,
-       192671,
-       320128,
-       317576
-     )
-     AND condition.condition_start_date >= base.index_date - 365
-     AND condition.condition_start_date <= base.index_date - 1
-    GROUP BY base.person_id
-    "
-  )
-
-  DBI::dbExecute(
-    con,
-    "
     CREATE OR REPLACE TEMP TABLE recorded_follow_up AS
     SELECT
       follow_up.person_id,
@@ -1571,6 +1757,203 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
   DBI::dbExecute(
     con,
     "
+    CREATE OR REPLACE TEMP TABLE on_treatment_eras AS
+    WITH distinct_exposures AS (
+      SELECT DISTINCT
+        selected.person_id,
+        mapped.start_date,
+        mapped.end_date
+      FROM selected_cohort AS selected
+      INNER JOIN mapped_drug_exposures AS mapped
+        ON mapped.person_id = selected.person_id
+       AND mapped.cohort_definition_id = selected.cohort_definition_id
+       AND mapped.start_date >= selected.index_date
+    ),
+    ordered AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        MAX(end_date) OVER (
+          PARTITION BY person_id
+          ORDER BY start_date, end_date
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS previous_max_end_date
+      FROM distinct_exposures
+    ),
+    marked AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        CASE
+          WHEN previous_max_end_date IS NOT NULL
+            AND date_diff(
+              'day',
+              previous_max_end_date,
+              start_date
+            ) > CAST(? AS BIGINT)
+            THEN 1
+          ELSE 0
+        END AS starts_new_era
+      FROM ordered
+    ),
+    numbered AS (
+      SELECT
+        person_id,
+        start_date,
+        end_date,
+        SUM(starts_new_era) OVER (
+          PARTITION BY person_id
+          ORDER BY start_date, end_date
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS era_id
+      FROM marked
+    )
+    SELECT
+      person_id,
+      MAX(end_date) AS first_era_end_date
+    FROM numbered
+    WHERE era_id = 0
+    GROUP BY person_id
+    ",
+    params = list(persistence_gap_days)
+  )
+
+  era_coverage <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT COUNT(*) AS n_bad
+    FROM selected_cohort AS selected
+    FULL OUTER JOIN on_treatment_eras AS eras
+      ON eras.person_id = selected.person_id
+    WHERE selected.person_id IS NULL
+       OR eras.person_id IS NULL
+       OR eras.first_era_end_date IS NULL
+       OR eras.first_era_end_date < selected.index_date
+    "
+  )
+  n_bad_eras <- as.numeric(era_coverage$n_bad[[1L]])
+  if (!is.na(n_bad_eras) && n_bad_eras > 0) {
+    stop_with(
+      glue::glue(
+        "On-treatment era coverage between selected_cohort and ",
+        "on_treatment_eras is not 1:1 ({n_bad_eras} row(s))."
+      )
+    )
+  }
+
+  DBI::dbExecute(
+    con,
+    "
+    CREATE OR REPLACE TEMP TABLE on_treatment_base AS
+    SELECT
+      selected.person_id,
+      selected.cohort_definition_id,
+      selected.arm,
+      selected.index_date,
+      selected.age_years,
+      selected.gender_concept_id,
+      selected.observation_end_date,
+      death.recorded_death_date,
+      eras.first_era_end_date,
+      LEAST(
+        eras.first_era_end_date,
+        selected.observation_end_date,
+        COALESCE(
+          death.recorded_death_date,
+          eras.first_era_end_date
+        )
+      ) AS available_follow_up_end_date
+    FROM selected_cohort AS selected
+    INNER JOIN on_treatment_eras AS eras
+      ON eras.person_id = selected.person_id
+    LEFT JOIN (
+      SELECT person_id, MIN(death_date) AS recorded_death_date
+      FROM main.death
+      GROUP BY person_id
+    ) AS death
+      ON death.person_id = selected.person_id
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
+    CREATE OR REPLACE TEMP TABLE on_treatment_with_bleed AS
+    SELECT
+      base.person_id,
+      base.cohort_definition_id,
+      base.arm,
+      base.index_date,
+      base.age_years,
+      base.gender_concept_id,
+      base.observation_end_date,
+      base.recorded_death_date,
+      base.first_era_end_date,
+      base.available_follow_up_end_date,
+      bleed.recorded_gi_bleed_date,
+      CASE
+        WHEN bleed.recorded_gi_bleed_date IS NOT NULL
+          THEN 'recorded_gi_bleed'
+        WHEN base.recorded_death_date IS NOT NULL
+          AND base.recorded_death_date <= base.first_era_end_date
+          AND base.recorded_death_date <= base.observation_end_date
+          THEN 'recorded_death_without_bleed'
+        WHEN base.observation_end_date < base.first_era_end_date
+          THEN 'observation_ended_without_recorded_event'
+        ELSE 'treatment_ended_without_recorded_event'
+      END AS follow_up_status
+    FROM on_treatment_base AS base
+    LEFT JOIN (
+      SELECT
+        base_inner.person_id,
+        MIN(condition.condition_start_date) AS recorded_gi_bleed_date
+      FROM on_treatment_base AS base_inner
+      INNER JOIN main.condition_occurrence AS condition
+        ON condition.person_id = base_inner.person_id
+       AND condition.condition_concept_id = 192671
+       AND condition.condition_start_date > base_inner.index_date
+       AND condition.condition_start_date <=
+         base_inner.available_follow_up_end_date
+      GROUP BY base_inner.person_id
+    ) AS bleed
+      ON bleed.person_id = base.person_id
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
+    CREATE OR REPLACE TEMP TABLE recorded_on_treatment AS
+    SELECT
+      follow_up.person_id,
+      follow_up.cohort_definition_id,
+      follow_up.arm,
+      follow_up.index_date,
+      follow_up.age_years,
+      follow_up.gender_concept_id,
+      follow_up.observation_end_date,
+      follow_up.recorded_death_date,
+      follow_up.first_era_end_date,
+      follow_up.available_follow_up_end_date,
+      follow_up.recorded_gi_bleed_date,
+      follow_up.follow_up_status,
+      flags.prior_peptic_ulcer,
+      flags.prior_gi_bleed,
+      flags.prior_hypertension,
+      flags.prior_cad
+    FROM on_treatment_with_bleed AS follow_up
+    INNER JOIN baseline_flags AS flags
+      ON flags.person_id = follow_up.person_id
+    "
+  )
+
+  validate_on_treatment_rows(con, "recorded_on_treatment")
+
+  DBI::dbExecute(
+    con,
+    "
     CREATE TABLE results.nsaid_follow_up (
       person_id BIGINT NOT NULL,
       cohort_definition_id BIGINT NOT NULL,
@@ -1590,7 +1973,6 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
     )
     "
   )
-  created_follow_up <- TRUE
 
   DBI::dbExecute(
     con,
@@ -1629,6 +2011,72 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
       prior_hypertension,
       prior_cad
     FROM recorded_follow_up
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
+    CREATE TABLE results.nsaid_on_treatment (
+      person_id BIGINT NOT NULL,
+      cohort_definition_id BIGINT NOT NULL,
+      arm VARCHAR NOT NULL,
+      index_date DATE NOT NULL,
+      age_years DOUBLE NOT NULL,
+      gender_concept_id INTEGER,
+      observation_end_date DATE NOT NULL,
+      recorded_death_date DATE,
+      first_era_end_date DATE NOT NULL,
+      available_follow_up_end_date DATE NOT NULL,
+      recorded_gi_bleed_date DATE,
+      follow_up_status VARCHAR NOT NULL,
+      prior_peptic_ulcer BOOLEAN NOT NULL,
+      prior_gi_bleed BOOLEAN NOT NULL,
+      prior_hypertension BOOLEAN NOT NULL,
+      prior_cad BOOLEAN NOT NULL
+    )
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
+    INSERT INTO results.nsaid_on_treatment (
+      person_id,
+      cohort_definition_id,
+      arm,
+      index_date,
+      age_years,
+      gender_concept_id,
+      observation_end_date,
+      recorded_death_date,
+      first_era_end_date,
+      available_follow_up_end_date,
+      recorded_gi_bleed_date,
+      follow_up_status,
+      prior_peptic_ulcer,
+      prior_gi_bleed,
+      prior_hypertension,
+      prior_cad
+    )
+    SELECT
+      person_id,
+      cohort_definition_id,
+      arm,
+      index_date,
+      age_years,
+      gender_concept_id,
+      observation_end_date,
+      recorded_death_date,
+      first_era_end_date,
+      available_follow_up_end_date,
+      recorded_gi_bleed_date,
+      follow_up_status,
+      prior_peptic_ulcer,
+      prior_gi_bleed,
+      prior_hypertension,
+      prior_cad
+    FROM recorded_on_treatment
     "
   )
 
@@ -1689,7 +2137,38 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
     "
   )
 
+  DBI::dbExecute(
+    con,
+    "
+    CREATE TABLE results.cohort_on_treatment (
+      cohort_definition_id BIGINT NOT NULL,
+      subject_id BIGINT NOT NULL,
+      cohort_start_date DATE NOT NULL,
+      cohort_end_date DATE NOT NULL
+    )
+    "
+  )
+
+  DBI::dbExecute(
+    con,
+    "
+    INSERT INTO results.cohort_on_treatment (
+      cohort_definition_id,
+      subject_id,
+      cohort_start_date,
+      cohort_end_date
+    )
+    SELECT
+      cohort_definition_id,
+      person_id,
+      index_date,
+      available_follow_up_end_date
+    FROM results.nsaid_on_treatment
+    "
+  )
+
   validate_follow_up_rows(con, "results.nsaid_follow_up")
+  validate_on_treatment_rows(con, "results.nsaid_on_treatment")
 
   definitions <- DBI::dbGetQuery(
     con,
@@ -1771,6 +2250,87 @@ build_recorded_cohorts <- function(con, calendar_start, calendar_end) {
     )
   }
 
+  duplicate_cohort_on_treatment_rows <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT COUNT(*) AS n
+    FROM (
+      SELECT subject_id
+      FROM results.cohort_on_treatment
+      GROUP BY subject_id
+      HAVING COUNT(*) > 1
+    ) AS duplicate_people
+    "
+  )
+  if (as.numeric(duplicate_cohort_on_treatment_rows$n[[1L]]) > 0) {
+    stop_with(
+      "results.cohort_on_treatment contains more than one row per person."
+    )
+  }
+
+  mismatched_on_treatment_rows <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT COUNT(*) AS n
+    FROM results.cohort_on_treatment AS cohort
+    FULL OUTER JOIN results.nsaid_on_treatment AS follow_up
+      ON cohort.subject_id = follow_up.person_id
+    WHERE cohort.subject_id IS NULL
+       OR follow_up.person_id IS NULL
+       OR cohort.cohort_definition_id <> follow_up.cohort_definition_id
+       OR cohort.cohort_start_date <> follow_up.index_date
+       OR cohort.cohort_end_date <>
+         follow_up.available_follow_up_end_date
+    "
+  )
+  if (as.numeric(mismatched_on_treatment_rows$n[[1L]]) > 0) {
+    stop_with(
+      glue::glue(
+        "results.cohort_on_treatment and results.nsaid_on_treatment ",
+        "disagree on identifier, arm, or dates."
+      )
+    )
+  }
+
+  cross_mode_mismatched_rows <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT COUNT(*) AS n
+    FROM results.nsaid_follow_up AS itt
+    FULL OUTER JOIN results.nsaid_on_treatment AS on_treatment
+      ON on_treatment.person_id = itt.person_id
+    WHERE itt.person_id IS NULL
+       OR on_treatment.person_id IS NULL
+       OR itt.cohort_definition_id IS DISTINCT FROM
+         on_treatment.cohort_definition_id
+       OR itt.arm IS DISTINCT FROM on_treatment.arm
+       OR itt.index_date IS DISTINCT FROM on_treatment.index_date
+       OR itt.age_years IS DISTINCT FROM on_treatment.age_years
+       OR itt.gender_concept_id IS DISTINCT FROM
+         on_treatment.gender_concept_id
+       OR itt.observation_end_date IS DISTINCT FROM
+         on_treatment.observation_end_date
+       OR itt.recorded_death_date IS DISTINCT FROM
+         on_treatment.recorded_death_date
+       OR itt.prior_peptic_ulcer IS DISTINCT FROM
+         on_treatment.prior_peptic_ulcer
+       OR itt.prior_gi_bleed IS DISTINCT FROM
+         on_treatment.prior_gi_bleed
+       OR itt.prior_hypertension IS DISTINCT FROM
+         on_treatment.prior_hypertension
+       OR itt.prior_cad IS DISTINCT FROM on_treatment.prior_cad
+    "
+  )
+  if (as.numeric(cross_mode_mismatched_rows$n[[1L]]) > 0) {
+    stop_with(
+      glue::glue(
+        "Cross-mode parity check failed: results.nsaid_follow_up and ",
+        "results.nsaid_on_treatment disagree on person, arm, ",
+        "demographics, censoring inputs, or baseline flags."
+      )
+    )
+  }
+
   DBI::dbCommit(con)
   committed <- TRUE
   invisible(NULL)
@@ -1803,6 +2363,122 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
   if (!table_exists(con, "results", "cohort")) {
     stop_with("Input table is missing: results.cohort.")
   }
+  if (!table_exists(con, "results", "nsaid_on_treatment")) {
+    stop_with("Input table is missing: results.nsaid_on_treatment.")
+  }
+  if (!table_exists(con, "results", "cohort_on_treatment")) {
+    stop_with("Input table is missing: results.cohort_on_treatment.")
+  }
+
+  validate_identifier_column <- function(
+      table_name,
+      column_name,
+      allowed_types,
+      allowed_values_sql,
+      allowed_values_text) {
+    allowed_types_sql <- paste0(
+      "'",
+      allowed_types,
+      "'",
+      collapse = ", "
+    )
+    allowed_types_text <- paste(allowed_types, collapse = ", ")
+    rows <- DBI::dbGetQuery(
+      conn = con,
+      statement = as.character(
+        glue::glue(
+          "SELECT ",
+          "COUNT(*) FILTER (WHERE ",
+          "{column_name} IS NULL ",
+          "OR typeof({column_name}) NOT IN ({allowed_types_sql}) ",
+          "OR TRY_CAST({column_name} AS VARCHAR) ",
+          "NOT IN ({allowed_values_sql})) AS n_bad, ",
+          "typeof(ANY_VALUE({column_name})) AS column_type ",
+          "FROM {table_name}"
+        )
+      )
+    )
+    n_bad <- as.numeric(rows$n_bad[[1L]])
+    column_type <- as.character(rows$column_type[[1L]])
+    if (!is.na(n_bad) && n_bad > 0) {
+      stop_with(
+        glue::glue(
+          "Invalid {column_name} identifier value(s) in {table_name} ",
+          "({n_bad} row(s)); {column_name} must not be NULL or missing ",
+          "and must match one of: {allowed_values_text}. ",
+          "(Allowed column type(s): {allowed_types_text}; ",
+          "observed: {column_type}.)"
+        )
+      )
+    }
+    if (!is.na(column_type) &&
+        !column_type %in% allowed_types) {
+      stop_with(
+        glue::glue(
+          "Invalid {column_name} identifier column type in {table_name}; ",
+          "{column_name} must match one of: {allowed_types_text} ",
+          "(observed: {column_type})."
+        )
+      )
+    }
+    invisible(TRUE)
+  }
+
+  for (follow_up_table in c(
+    "results.nsaid_follow_up",
+    "results.nsaid_on_treatment"
+  )) {
+    validate_identifier_column(
+      table_name = follow_up_table,
+      column_name = "arm",
+      allowed_types = "VARCHAR",
+      allowed_values_sql = "'celecoxib', 'non_selective_nsaid'",
+      allowed_values_text = "celecoxib, non_selective_nsaid"
+    )
+    validate_identifier_column(
+      table_name = follow_up_table,
+      column_name = "cohort_definition_id",
+      allowed_types = c("BIGINT", "INTEGER"),
+      allowed_values_sql = "'1', '2'",
+      allowed_values_text = "1, 2"
+    )
+    agreement_rows <- DBI::dbGetQuery(
+      conn = con,
+      statement = as.character(
+        glue::glue(
+          "SELECT COUNT(*) AS n_bad ",
+          "FROM {follow_up_table} ",
+          "WHERE (arm = 'celecoxib' ",
+          "AND cohort_definition_id <> 1) ",
+          "OR (arm = 'non_selective_nsaid' ",
+          "AND cohort_definition_id <> 2)"
+        )
+      )
+    )
+    n_disagree <- as.numeric(agreement_rows$n_bad[[1L]])
+    if (!is.na(n_disagree) && n_disagree > 0) {
+      stop_with(
+        glue::glue(
+          "Arm and cohort identifiers disagree in {follow_up_table} ",
+          "({n_disagree} row(s)); celecoxib requires ",
+          "cohort_definition_id 1 and non_selective_nsaid requires ",
+          "cohort_definition_id 2."
+        )
+      )
+    }
+  }
+  for (cohort_table in c(
+    "results.cohort",
+    "results.cohort_on_treatment"
+  )) {
+    validate_identifier_column(
+      table_name = cohort_table,
+      column_name = "cohort_definition_id",
+      allowed_types = c("BIGINT", "INTEGER"),
+      allowed_values_sql = "'1', '2'",
+      allowed_values_text = "1, 2"
+    )
+  }
 
   follow_up_counts <- DBI::dbGetQuery(
     con,
@@ -1832,6 +2508,38 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
   if (as.numeric(cohort_counts$n_rows[[1L]]) !=
       as.numeric(cohort_counts$n_distinct[[1L]])) {
     stop_with("Cohort rows are not disjoint by person.")
+  }
+
+  on_treatment_counts <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT
+      COUNT(*) AS n_rows,
+      COUNT(DISTINCT person_id) AS n_distinct
+    FROM results.nsaid_on_treatment
+    "
+  )
+  if (as.numeric(on_treatment_counts$n_rows[[1L]]) !=
+      as.numeric(on_treatment_counts$n_distinct[[1L]])) {
+    stop_with(
+      "Recorded on-treatment rows are not disjoint by person."
+    )
+  }
+
+  cohort_on_treatment_counts <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT
+      COUNT(*) AS n_rows,
+      COUNT(DISTINCT subject_id) AS n_distinct
+    FROM results.cohort_on_treatment
+    "
+  )
+  if (as.numeric(cohort_on_treatment_counts$n_rows[[1L]]) !=
+      as.numeric(cohort_on_treatment_counts$n_distinct[[1L]])) {
+    stop_with(
+      "On-treatment cohort rows are not disjoint by person."
+    )
   }
 
   summary <- DBI::dbGetQuery(
@@ -1945,6 +2653,70 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
       UNION ALL
       SELECT * FROM overall_aggregate
     ),
+    on_treatment_arm_aggregates AS (
+      SELECT
+        arm,
+        COUNT(*) AS n_on_treatment_eligible,
+        COUNT(*) FILTER (
+          WHERE follow_up_status = 'recorded_gi_bleed'
+        ) AS n_on_treatment_gi_bleed,
+        COUNT(*) FILTER (
+          WHERE follow_up_status = 'recorded_death_without_bleed'
+        ) AS n_on_treatment_death_without_bleed,
+        COUNT(*) FILTER (
+          WHERE follow_up_status =
+            'observation_ended_without_recorded_event'
+        ) AS n_on_treatment_observation_ended,
+        COUNT(*) FILTER (
+          WHERE follow_up_status =
+            'treatment_ended_without_recorded_event'
+        ) AS n_on_treatment_ended,
+        MEDIAN(
+          CAST(
+            date_diff(
+              'day',
+              index_date,
+              available_follow_up_end_date
+            ) AS DOUBLE
+          )
+        ) AS median_on_treatment_follow_up_days
+      FROM results.nsaid_on_treatment
+      GROUP BY arm
+    ),
+    on_treatment_overall_aggregate AS (
+      SELECT
+        'overall' AS arm,
+        COUNT(*) AS n_on_treatment_eligible,
+        COUNT(*) FILTER (
+          WHERE follow_up_status = 'recorded_gi_bleed'
+        ) AS n_on_treatment_gi_bleed,
+        COUNT(*) FILTER (
+          WHERE follow_up_status = 'recorded_death_without_bleed'
+        ) AS n_on_treatment_death_without_bleed,
+        COUNT(*) FILTER (
+          WHERE follow_up_status =
+            'observation_ended_without_recorded_event'
+        ) AS n_on_treatment_observation_ended,
+        COUNT(*) FILTER (
+          WHERE follow_up_status =
+            'treatment_ended_without_recorded_event'
+        ) AS n_on_treatment_ended,
+        MEDIAN(
+          CAST(
+            date_diff(
+              'day',
+              index_date,
+              available_follow_up_end_date
+            ) AS DOUBLE
+          )
+        ) AS median_on_treatment_follow_up_days
+      FROM results.nsaid_on_treatment
+    ),
+    all_on_treatment_aggregates AS (
+      SELECT * FROM on_treatment_arm_aggregates
+      UNION ALL
+      SELECT * FROM on_treatment_overall_aggregate
+    ),
     fixed_groups AS (
       SELECT *
       FROM (
@@ -2006,10 +2778,40 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
         aggregated.n_completed_without_recorded_event,
         0
       ) AS n_completed_without_recorded_event,
-      aggregated.median_available_follow_up_days
+      aggregated.median_available_follow_up_days,
+      COALESCE(
+        on_treatment.n_on_treatment_eligible,
+        0
+      ) AS n_on_treatment_eligible,
+      COALESCE(
+        on_treatment.n_on_treatment_gi_bleed,
+        0
+      ) AS n_on_treatment_gi_bleed,
+      CASE
+        WHEN on_treatment.n_on_treatment_eligible IS NULL
+          OR on_treatment.n_on_treatment_eligible = 0
+          THEN NULL
+        ELSE 100.0 * on_treatment.n_on_treatment_gi_bleed /
+          on_treatment.n_on_treatment_eligible
+      END AS pct_on_treatment_gi_bleed,
+      COALESCE(
+        on_treatment.n_on_treatment_death_without_bleed,
+        0
+      ) AS n_on_treatment_death_without_bleed,
+      COALESCE(
+        on_treatment.n_on_treatment_observation_ended,
+        0
+      ) AS n_on_treatment_observation_ended,
+      COALESCE(
+        on_treatment.n_on_treatment_ended,
+        0
+      ) AS n_on_treatment_ended,
+      on_treatment.median_on_treatment_follow_up_days
     FROM fixed_groups AS fixed
     LEFT JOIN all_aggregates AS aggregated
       ON aggregated.arm = fixed.arm
+    LEFT JOIN all_on_treatment_aggregates AS on_treatment
+      ON on_treatment.arm = fixed.arm
     ORDER BY fixed.group_order
     "
   )
@@ -2026,7 +2828,12 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
     "n_recorded_gi_bleed",
     "n_recorded_death_without_bleed",
     "n_observation_ended_without_recorded_event",
-    "n_completed_without_recorded_event"
+    "n_completed_without_recorded_event",
+    "n_on_treatment_eligible",
+    "n_on_treatment_gi_bleed",
+    "n_on_treatment_death_without_bleed",
+    "n_on_treatment_observation_ended",
+    "n_on_treatment_ended"
   )
   for (column_name in count_columns) {
     summary[[column_name]] <- as.integer(summary[[column_name]])
@@ -2036,7 +2843,9 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
     "sd_age_years",
     "pct_female",
     "pct_recorded_gi_bleed",
-    "median_available_follow_up_days"
+    "median_available_follow_up_days",
+    "pct_on_treatment_gi_bleed",
+    "median_on_treatment_follow_up_days"
   )
   for (column_name in continuous_columns) {
     summary[[column_name]] <- as.double(summary[[column_name]])
@@ -2059,11 +2868,36 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
     GROUP BY cohort_definition_id
     "
   )
+  on_treatment_by_arm <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT arm, COUNT(*) AS n
+    FROM results.nsaid_on_treatment
+    GROUP BY arm
+    "
+  )
+  on_treatment_by_cohort <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT cohort_definition_id, COUNT(*) AS n
+    FROM results.nsaid_on_treatment
+    GROUP BY cohort_definition_id
+    "
+  )
+  cohort_on_treatment_by_arm <- DBI::dbGetQuery(
+    con,
+    "
+    SELECT cohort_definition_id, COUNT(*) AS n
+    FROM results.cohort_on_treatment
+    GROUP BY cohort_definition_id
+    "
+  )
   for (arm_index in seq_len(2L)) {
     arm_name <- expected_arms[[arm_index]]
     cohort_id <- as.integer(arm_index)
     cohort_row <- cohort_by_arm[
-      cohort_by_arm$cohort_definition_id == cohort_id,
+      !is.na(cohort_by_arm$cohort_definition_id) &
+        cohort_by_arm$cohort_definition_id == cohort_id,
       ,
       drop = FALSE
     ]
@@ -2072,7 +2906,42 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
     } else {
       as.integer(cohort_row$n[[1L]])
     }
-    follow_up_n <- summary$n_eligible[summary$arm == arm_name]
+    on_treatment_row <- on_treatment_by_arm[
+      !is.na(on_treatment_by_arm$arm) &
+        on_treatment_by_arm$arm == arm_name,
+      ,
+      drop = FALSE
+    ]
+    on_treatment_n <- if (nrow(on_treatment_row) == 0L) {
+      0L
+    } else {
+      as.integer(on_treatment_row$n[[1L]])
+    }
+    on_treatment_cohort_row <- on_treatment_by_cohort[
+      !is.na(on_treatment_by_cohort$cohort_definition_id) &
+        on_treatment_by_cohort$cohort_definition_id == cohort_id,
+      ,
+      drop = FALSE
+    ]
+    on_treatment_cohort_n <- if (nrow(on_treatment_cohort_row) == 0L) {
+      0L
+    } else {
+      as.integer(on_treatment_cohort_row$n[[1L]])
+    }
+    cohort_on_treatment_row <- cohort_on_treatment_by_arm[
+      !is.na(cohort_on_treatment_by_arm$cohort_definition_id) &
+        cohort_on_treatment_by_arm$cohort_definition_id == cohort_id,
+      ,
+      drop = FALSE
+    ]
+    cohort_on_treatment_n <- if (nrow(cohort_on_treatment_row) == 0L) {
+      0L
+    } else {
+      as.integer(cohort_on_treatment_row$n[[1L]])
+    }
+    follow_up_matches <- !is.na(summary$arm) &
+      summary$arm == arm_name
+    follow_up_n <- summary$n_eligible[[which(follow_up_matches)]]
     if (cohort_n != follow_up_n) {
       stop_with(
         glue::glue(
@@ -2081,16 +2950,62 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
         )
       )
     }
+    if (on_treatment_n != follow_up_n) {
+      stop_with(
+        glue::glue(
+          "Arm count for {arm_name} ({follow_up_n}) does not match ",
+          "results.nsaid_on_treatment ({on_treatment_n})."
+        )
+      )
+    }
+    if (on_treatment_cohort_n != follow_up_n) {
+      stop_with(
+        glue::glue(
+          "Cohort count for {arm_name} ({follow_up_n}) does not match ",
+          "results.nsaid_on_treatment ({on_treatment_cohort_n})."
+        )
+      )
+    }
+    if (cohort_on_treatment_n != follow_up_n) {
+      stop_with(
+        glue::glue(
+          "Arm count for {arm_name} ({follow_up_n}) does not match ",
+          "results.cohort_on_treatment ({cohort_on_treatment_n})."
+        )
+      )
+    }
   }
 
-  overall_index <- summary$arm == "overall"
+  overall_index <- !is.na(summary$arm) & summary$arm == "overall"
   pooled_n <- summary$n_eligible[[which(overall_index)]]
   cohort_total_n <- as.integer(cohort_counts$n_rows[[1L]])
+  on_treatment_total_n <- as.integer(
+    on_treatment_counts$n_rows[[1L]]
+  )
+  cohort_on_treatment_total_n <- as.integer(
+    cohort_on_treatment_counts$n_rows[[1L]]
+  )
   if (pooled_n != cohort_total_n) {
     stop_with(
       glue::glue(
         "Pooled count ({pooled_n}) does not match results.cohort ",
         "({cohort_total_n})."
+      )
+    )
+  }
+  if (pooled_n != on_treatment_total_n) {
+    stop_with(
+      glue::glue(
+        "Pooled count ({pooled_n}) does not match ",
+        "results.nsaid_on_treatment ({on_treatment_total_n})."
+      )
+    )
+  }
+  if (pooled_n != cohort_on_treatment_total_n) {
+    stop_with(
+      glue::glue(
+        "Pooled count ({pooled_n}) does not match ",
+        "results.cohort_on_treatment ({cohort_on_treatment_total_n})."
       )
     )
   }
@@ -2113,6 +3028,22 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
         glue::glue(
           "Follow-up status counts ({status_sum}) do not sum to ",
           "n_eligible ({summary$n_eligible[[row_index]]}) for ",
+          "{summary$arm[[row_index]]}."
+        )
+      )
+    }
+    on_treatment_status_sum <-
+      summary$n_on_treatment_gi_bleed[[row_index]] +
+      summary$n_on_treatment_death_without_bleed[[row_index]] +
+      summary$n_on_treatment_observation_ended[[row_index]] +
+      summary$n_on_treatment_ended[[row_index]]
+    if (on_treatment_status_sum !=
+        summary$n_on_treatment_eligible[[row_index]]) {
+      stop_with(
+        glue::glue(
+          "On-treatment follow-up status counts ",
+          "({on_treatment_status_sum}) do not sum to n_eligible ",
+          "({summary$n_on_treatment_eligible[[row_index]]}) for ",
           "{summary$arm[[row_index]]}."
         )
       )
@@ -2149,6 +3080,11 @@ summarise_recorded_cohorts <- function(con, source_persons, spec_sha256) {
       summary$n_completed_without_recorded_event,
     median_available_follow_up_days =
       summary$median_available_follow_up_days,
+    n_on_treatment_gi_bleed = summary$n_on_treatment_gi_bleed,
+    pct_on_treatment_gi_bleed =
+      summary$pct_on_treatment_gi_bleed,
+    median_on_treatment_follow_up_days =
+      summary$median_on_treatment_follow_up_days,
     stringsAsFactors = FALSE
   )
   result
@@ -2615,7 +3551,8 @@ run_simulation <- function(
   build_recorded_cohorts(
     con = con,
     calendar_start = calendar_start,
-    calendar_end = calendar_end
+    calendar_end = calendar_end,
+    persistence_gap_days = 60L
   )
   cohort_summary <- summarise_recorded_cohorts(
     con = con,
@@ -2704,19 +3641,32 @@ run_simulation <- function(
   non_selective_events <- as.integer(
     non_selective_row$n_recorded_gi_bleed[[1L]]
   )
+  celecoxib_on_treatment_events <- as.integer(
+    celecoxib_row$n_on_treatment_gi_bleed[[1L]]
+  )
+  non_selective_on_treatment_events <- as.integer(
+    non_selective_row$n_on_treatment_gi_bleed[[1L]]
+  )
   overall_n <- as.integer(overall_row$n_eligible[[1L]])
   overall_events <- as.integer(overall_row$n_recorded_gi_bleed[[1L]])
+  overall_on_treatment_events <- as.integer(
+    overall_row$n_on_treatment_gi_bleed[[1L]]
+  )
 
   cat(
     as.character(
       glue::glue(
         "Generated {source_count} source persons.\n",
         "Celecoxib: {celecoxib_n} eligible, ",
-        "{celecoxib_events} recorded GI bleeds.\n",
+        "{celecoxib_events} 365-day ITT recorded GI bleeds, ",
+        "{celecoxib_on_treatment_events} on-treatment recorded GI bleeds.\n",
         "Non-selective NSAID: {non_selective_n} eligible, ",
-        "{non_selective_events} recorded GI bleeds.\n",
+        "{non_selective_events} 365-day ITT recorded GI bleeds, ",
+        "{non_selective_on_treatment_events} on-treatment recorded ",
+        "GI bleeds.\n",
         "Overall: {overall_n} eligible, ",
-        "{overall_events} recorded GI bleeds.\n",
+        "{overall_events} 365-day ITT recorded GI bleeds, ",
+        "{overall_on_treatment_events} on-treatment recorded GI bleeds.\n",
         "Database: {final_db_path}\n",
         "Summary: {final_summary_path}\n",
         "Output directory: {final_path}"
