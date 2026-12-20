@@ -521,15 +521,66 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
   expected_nodes <- c(
     "Age at initiation",
     "Recorded prior peptic ulcer disease",
+    "Recorded prior hypertension",
+    "Recorded prior CAD",
     "Recorded prior GI bleeding",
     "NSAID initiation choice",
     "Recorded active NSAID exposure",
     "Recorded active PPI exposure",
-    "GI bleed within 365 days"
+    "GI bleed during follow-up"
+  )
+  actual_nodes <- graph$constructs()$name
+  assert_true(
+    identical(actual_nodes, expected_nodes),
+    "The review graph must contain the nine clinical nodes in order."
   )
   assert_true(
-    identical(graph$constructs()$name, expected_nodes),
-    "The review graph must contain the seven clinical nodes in order."
+    identical(
+      actual_nodes[[length(actual_nodes)]],
+      "GI bleed during follow-up"
+    ) &&
+      !("GI bleed within 365 days" %in% actual_nodes),
+    paste0(
+      "The review graph outcome must be GI bleed during follow-up, ",
+      "not the legacy label."
+    )
+  )
+
+  expected_edges <- c(
+    "Age at initiation__NSAID initiation choice",
+    "Age at initiation__Recorded active PPI exposure",
+    "Age at initiation__GI bleed during follow-up",
+    paste0(
+      "Recorded prior peptic ulcer disease__NSAID initiation choice"
+    ),
+    paste0(
+      "Recorded prior peptic ulcer disease__Recorded active PPI exposure"
+    ),
+    "Recorded prior peptic ulcer disease__GI bleed during follow-up",
+    "Recorded prior hypertension__NSAID initiation choice",
+    "Recorded prior hypertension__Recorded prior CAD",
+    "Recorded prior hypertension__GI bleed during follow-up",
+    "Recorded prior CAD__NSAID initiation choice",
+    "Recorded prior CAD__GI bleed during follow-up",
+    "Recorded prior GI bleeding__NSAID initiation choice",
+    "Recorded prior GI bleeding__GI bleed during follow-up",
+    "NSAID initiation choice__Recorded active NSAID exposure",
+    "Recorded active NSAID exposure__GI bleed during follow-up",
+    "Recorded active PPI exposure__GI bleed during follow-up"
+  )
+  edges <- graph$edges()
+  assert_true(
+    is.data.frame(edges) &&
+      all(c("cause", "effect") %in% names(edges)) &&
+      nrow(edges) == 16L,
+    "The review graph must contain exactly sixteen directed edges."
+  )
+  actual_edges <- paste(edges$cause, edges$effect, sep = "__")
+  assert_true(
+    !anyNA(actual_edges) &&
+      anyDuplicated(actual_edges) == 0L &&
+      setequal(actual_edges, expected_edges),
+    "The review graph must contain the expected sixteen directed edges."
   )
 
   roles <- graph$roles()
@@ -543,30 +594,36 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
   assert_true(
     identical(
       roles$node[roles$role == "outcome"],
-      "GI bleed within 365 days"
+      "GI bleed during follow-up"
     ),
     "The review graph outcome role must be set."
   )
 
   adjustment_sets <- graph$adjustmentSets()
-  pair_key <- "NSAID initiation choice__GI bleed within 365 days"
+  pair_key <- "NSAID initiation choice__GI bleed during follow-up"
+  expected_adjustment_nodes <- c(
+    "Age at initiation",
+    "Recorded prior peptic ulcer disease",
+    "Recorded prior hypertension",
+    "Recorded prior CAD",
+    "Recorded prior GI bleeding"
+  )
   assert_true(
     pair_key %in% names(adjustment_sets),
     "The review graph must record an adjustment set for the study pair."
   )
+  saved_nodes <- adjustment_sets[[pair_key]]$nodes
   assert_true(
     identical(adjustment_sets[[pair_key]]$index, 3L),
     "The recorded adjustment strategy must be the backdoor index."
   )
   assert_true(
-    setequal(
-      adjustment_sets[[pair_key]]$nodes,
-      c(
-        "Age at initiation",
-        "Recorded prior peptic ulcer disease"
-      )
-    ),
-    "The recorded adjustment set must contain age and prior ulcer."
+    is.character(saved_nodes) &&
+      length(saved_nodes) == 5L &&
+      !anyNA(saved_nodes) &&
+      anyDuplicated(saved_nodes) == 0L &&
+      setequal(saved_nodes, expected_adjustment_nodes),
+    "The recorded adjustment set must contain the five baseline nodes."
   )
 
   bindings <- graph$bindings()
@@ -597,23 +654,38 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
   expected_capr_bindings <- list(
     list(
       node = "Recorded prior peptic ulcer disease",
-      alias = "ulcerStarts"
+      alias = "ulcerStarts",
+      concept_ids = 4027663L
+    ),
+    list(
+      node = "Recorded prior hypertension",
+      alias = "hypertensionStarts",
+      concept_ids = 320128L
+    ),
+    list(
+      node = "Recorded prior CAD",
+      alias = "cadStarts",
+      concept_ids = 317576L
     ),
     list(
       node = "Recorded prior GI bleeding",
-      alias = "giBleedStarts"
+      alias = "giBleedStarts",
+      concept_ids = 192671L
     ),
     list(
       node = "NSAID initiation choice",
-      alias = "celecoxibStarts"
+      alias = "celecoxibStarts",
+      concept_ids = 1118084L
     ),
     list(
       node = "NSAID initiation choice",
-      alias = "nonSelectiveNsaidStarts"
+      alias = "nonSelectiveNsaidStarts",
+      concept_ids = c(1124300L, 1115008L, 1177480L)
     ),
     list(
       node = "Recorded active PPI exposure",
-      alias = "ppiStarts"
+      alias = "ppiStarts",
+      concept_ids = c(923645L, 948078L)
     )
   )
   for (spec in expected_capr_bindings) {
@@ -639,6 +711,7 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
     assert_true(
       is.character(alternative$json) &&
         length(alternative$json) == 1L &&
+        !is.na(alternative$json) &&
         nzchar(alternative$json),
       paste0(spec$alias, " must store compiled cohort JSON.")
     )
@@ -656,10 +729,61 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
       paste0(spec$alias, " must use ExpressionLimit All.")
     )
     assert_true(
+      identical(
+        circe$EndStrategy$DateOffset$DateField,
+        "StartDate"
+      ) &&
+        identical(circe$EndStrategy$DateOffset$Offset, 0L) &&
+        identical(circe$CollapseSettings$CollapseType, "ERA") &&
+        identical(circe$CollapseSettings$EraPad, 0L),
+      paste0(
+        spec$alias,
+        " must use a 0-day fixed point-event exit with a 0-day era pad."
+      )
+    )
+    assert_true(
+      is.list(circe$ConceptSets) &&
+        length(circe$ConceptSets) >= 1L &&
+        is.list(circe$ConceptSets[[1L]]$expression$items) &&
+        length(circe$ConceptSets[[1L]]$expression$items) ==
+          length(spec$concept_ids),
+      paste0(
+        spec$alias,
+        " must define an entry concept set with the expected concept IDs."
+      )
+    )
+    entry_concept_set <- circe$ConceptSets[[1L]]
+    concept_ids <- vapply(
+      entry_concept_set$expression$items,
+      function(item) as.integer(item$concept$CONCEPT_ID),
+      integer(1)
+    )
+    assert_true(
+      identical(sort(concept_ids), sort(spec$concept_ids)),
+      paste0(
+        spec$alias,
+        " must reference the expected concept IDs: ",
+        paste(spec$concept_ids, collapse = ", "),
+        "."
+      )
+    )
+    assert_true(
       is.character(alternative$sha256) &&
         length(alternative$sha256) == 1L &&
-        grepl("^[0-9a-f]{64}$", alternative$sha256),
-      paste0(spec$alias, " must store a SHA-256 hash.")
+        !is.na(alternative$sha256) &&
+        grepl("^[0-9a-f]{64}$", alternative$sha256) &&
+        identical(
+          alternative$sha256,
+          paste0(
+            openssl::sha256(
+              charToRaw(enc2utf8(alternative$json))
+            )
+          )
+        ),
+      paste0(
+        spec$alias,
+        " must store a matching 64-hex SHA-256 JSON digest."
+      )
     )
   }
 
@@ -677,12 +801,16 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
     use.names = FALSE
   )
   assert_true(
-    sum(alternative_types == "capr") == 5L,
-    "The review graph must contain exactly five Capr bindings."
+    sum(alternative_types == "capr") == 7L,
+    "The review graph must contain exactly seven Capr bindings."
   )
   assert_true(
     sum(alternative_types == "demographics") == 1L,
     "The review graph must contain exactly one demographic binding."
+  )
+  assert_true(
+    length(alternative_types) == 8L,
+    "The review graph must contain exactly eight phenotype bindings."
   )
   assert_true(
     identical(
@@ -692,7 +820,7 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
     "The first exposure binding must remain active by default."
   )
   assert_true(
-    is.null(bindings[["GI bleed within 365 days"]]),
+    is.null(bindings[["GI bleed during follow-up"]]),
     "The clinical outcome node must remain unbound."
   )
   assert_true(
@@ -849,6 +977,10 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
        '80180', DATE '1970-01-01', DATE '2099-12-31'),
       (4027663, 'Ulcer', 'Condition', 'SNOMED', 'Clinical Finding', 'S',
        '4027663', DATE '1970-01-01', DATE '2099-12-31'),
+      (320128, 'Hypertension', 'Condition', 'SNOMED', 'Clinical Finding', 'S',
+       '320128', DATE '1970-01-01', DATE '2099-12-31'),
+      (317576, 'CAD', 'Condition', 'SNOMED', 'Clinical Finding', 'S',
+       '317576', DATE '1970-01-01', DATE '2099-12-31'),
       (192671, 'GI bleed', 'Condition', 'SNOMED', 'Clinical Finding', 'S',
        '192671', DATE '1970-01-01', DATE '2099-12-31'),
       (1118084, 'Celecoxib', 'Drug', 'RxNorm', 'Ingredient', 'S',
@@ -919,7 +1051,11 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
       (3, 1, 4027663, DATE '2018-02-01'),
       (4, 1, 4027663, DATE '2019-02-01'),
       (5, 1, 192671, DATE '2018-05-01'),
-      (6, 1, 192671, DATE '2019-05-01')
+      (6, 1, 192671, DATE '2019-05-01'),
+      (7, 1, 320128, DATE '2018-06-01'),
+      (8, 1, 320128, DATE '2019-06-01'),
+      (9, 1, 317576, DATE '2018-07-01'),
+      (10, 1, 317576, DATE '2019-07-01')
     "
   )
   DBI::dbExecute(
@@ -959,31 +1095,48 @@ if (requireNamespace(package = "Capr", quietly = TRUE)) {
     dbdir = execution_db,
     read_only = TRUE
   )
-  source_has_cohort <- DBI::dbGetQuery(
+  source_cohort_tables <- DBI::dbGetQuery(
     source_check,
     "
-    SELECT COUNT(*) AS n
+    SELECT table_name
     FROM information_schema.tables
     WHERE lower(table_schema) = 'results'
-      AND lower(table_name) = 'cg_review_e2e'
+      AND lower(table_name) LIKE 'cg_review_e2e%'
     "
-  )$n[[1L]] > 0
+  )$table_name
   DBI::dbDisconnect(source_check, shutdown = TRUE)
   assert_true(
-    !source_has_cohort,
+    length(source_cohort_tables) == 0L,
     "Temporary-copy execution must not create cohort tables in the source."
   )
+  expected_e2e_aliases <- vapply(
+    expected_capr_bindings,
+    function(spec) spec$alias,
+    character(1)
+  )
+  diagnostics <- execution_result$diagnostics
   assert_true(
-    all(
-      execution_result$diagnostics$n_episodes[
-        execution_result$diagnostics$alias %in%
-          c("ulcerStarts", "giBleedStarts", "ppiStarts")
-      ] >
-        execution_result$diagnostics$n_distinct_patients[
-          execution_result$diagnostics$alias %in%
-            c("ulcerStarts", "giBleedStarts", "ppiStarts")
-        ]
-    ),
+    is.data.frame(diagnostics) &&
+      nrow(diagnostics) == length(expected_e2e_aliases) &&
+      setequal(diagnostics$alias, expected_e2e_aliases),
+    "End-to-end diagnostics must include all seven generated Capr cohorts."
+  )
+  repeated_aliases <- c(
+    "ulcerStarts",
+    "hypertensionStarts",
+    "cadStarts",
+    "giBleedStarts",
+    "ppiStarts"
+  )
+  repeated_rows <- diagnostics[
+    match(repeated_aliases, diagnostics$alias),
+    ,
+    drop = FALSE
+  ]
+  assert_true(
+    nrow(repeated_rows) == length(repeated_aliases) &&
+      !anyNA(repeated_rows$alias) &&
+      all(repeated_rows$n_episodes > repeated_rows$n_distinct_patients),
     "Repeated synthetic events must produce multiple cohort episodes."
   )
   unlink(c(execution_db, paste0(execution_db, ".wal")))

@@ -103,29 +103,37 @@ build_review_causal_graph <- function() {
 
   graph <- tryCatch(
     {
-      CausalGraph::emptyCausalGraph(
+      node_names <- c(
+        "Age at initiation",
+        "Recorded prior peptic ulcer disease",
+        "Recorded prior hypertension",
+        "Recorded prior CAD",
+        "Recorded prior GI bleeding",
+        "NSAID initiation choice",
+        "Recorded active NSAID exposure",
+        "Recorded active PPI exposure",
+        "GI bleed during follow-up"
+      )
+      graph <- CausalGraph::emptyCausalGraph(
         name = "Simplified clinical NSAID GI-bleed DAG",
         description = paste0(
-          "Clinical initiation and true bleeding with competing death."
+          "Clinical initiation, recorded baseline confounders, and incident ",
+          "GI bleeding during follow-up with competing death."
         )
-      ) |>
-        CausalGraph::addNode(
-          name = c(
-            "Age at initiation",
-            "Recorded prior peptic ulcer disease",
-            "Recorded prior GI bleeding",
-            "NSAID initiation choice",
-            "Recorded active NSAID exposure",
-            "Recorded active PPI exposure",
-            "GI bleed within 365 days"
-          )
-        ) |>
+      )
+      for (node_name in node_names) {
+        graph <- CausalGraph::addNode(
+          causalGraph = graph,
+          name = node_name
+        )
+      }
+      graph |>
         CausalGraph::addCausal(
           cause = "Age at initiation",
           effect = c(
             "NSAID initiation choice",
             "Recorded active PPI exposure",
-            "GI bleed within 365 days"
+            "GI bleed during follow-up"
           )
         ) |>
         CausalGraph::addCausal(
@@ -133,12 +141,30 @@ build_review_causal_graph <- function() {
           effect = c(
             "NSAID initiation choice",
             "Recorded active PPI exposure",
-            "GI bleed within 365 days"
+            "GI bleed during follow-up"
+          )
+        ) |>
+        CausalGraph::addCausal(
+          cause = "Recorded prior hypertension",
+          effect = c(
+            "NSAID initiation choice",
+            "Recorded prior CAD",
+            "GI bleed during follow-up"
+          )
+        ) |>
+        CausalGraph::addCausal(
+          cause = "Recorded prior CAD",
+          effect = c(
+            "NSAID initiation choice",
+            "GI bleed during follow-up"
           )
         ) |>
         CausalGraph::addCausal(
           cause = "Recorded prior GI bleeding",
-          effect = "GI bleed within 365 days"
+          effect = c(
+            "NSAID initiation choice",
+            "GI bleed during follow-up"
+          )
         ) |>
         CausalGraph::addCausal(
           cause = "NSAID initiation choice",
@@ -149,13 +175,13 @@ build_review_causal_graph <- function() {
             "Recorded active NSAID exposure",
             "Recorded active PPI exposure"
           ),
-          effect = "GI bleed within 365 days"
+          effect = "GI bleed during follow-up"
         ) |>
         CausalGraph::setExposure(
           node = "NSAID initiation choice"
         ) |>
         CausalGraph::setOutcome(
-          node = "GI bleed within 365 days"
+          node = "GI bleed during follow-up"
         )
     },
     error = function(error) {
@@ -169,7 +195,7 @@ build_review_causal_graph <- function() {
     CausalGraph::setAdjustmentSet(
       causalGraph = graph,
       exposure = "NSAID initiation choice",
-      outcome = "GI bleed within 365 days",
+      outcome = "GI bleed during follow-up",
       type = "backdoor"
     ),
     error = function(error) {
@@ -228,53 +254,48 @@ build_review_causal_graph <- function() {
     )
   )
 
-  ulcer_cohort <- Capr::cohort(
-    entry = Capr::entry(
-      Capr::conditionOccurrence(
-        conceptSet = Capr::cs(
-          4027663L,
-          name = "Simulated peptic ulcer"
+  .point_event_condition_cohort <- function(concept_id, concept_name) {
+    Capr::cohort(
+      entry = Capr::entry(
+        Capr::conditionOccurrence(
+          conceptSet = Capr::cs(
+            concept_id,
+            name = concept_name
+          )
+        ),
+        primaryCriteriaLimit = "All",
+        qualifiedLimit = "All"
+      ),
+      exit = Capr::exit(
+        endStrategy = Capr::fixedExit(
+          index = "startDate",
+          offsetDays = 0L
         )
       ),
-      primaryCriteriaLimit = "All",
-      qualifiedLimit = "All"
-    ),
-    exit = Capr::exit(
-      endStrategy = Capr::fixedExit(
-        index = "startDate",
-        offsetDays = 0L
+      era = Capr::era(
+        eraDays = 0L
+      ),
+      attrition = Capr::attrition(
+        expressionLimit = "All"
       )
-    ),
-    era = Capr::era(
-      eraDays = 0L
-    ),
-    attrition = Capr::attrition(
-      expressionLimit = "All"
     )
+  }
+
+  ulcer_cohort <- .point_event_condition_cohort(
+    concept_id = 4027663L,
+    concept_name = "Simulated peptic ulcer"
   )
-  gi_bleed_cohort <- Capr::cohort(
-    entry = Capr::entry(
-      Capr::conditionOccurrence(
-        conceptSet = Capr::cs(
-          192671L,
-          name = "Simulated gastrointestinal hemorrhage"
-        )
-      ),
-      primaryCriteriaLimit = "All",
-      qualifiedLimit = "All"
-    ),
-    exit = Capr::exit(
-      endStrategy = Capr::fixedExit(
-        index = "startDate",
-        offsetDays = 0L
-      )
-    ),
-    era = Capr::era(
-      eraDays = 0L
-    ),
-    attrition = Capr::attrition(
-      expressionLimit = "All"
-    )
+  hypertension_cohort <- .point_event_condition_cohort(
+    concept_id = 320128L,
+    concept_name = "Simulated hypertension"
+  )
+  cad_cohort <- .point_event_condition_cohort(
+    concept_id = 317576L,
+    concept_name = "Simulated coronary artery disease"
+  )
+  gi_bleed_cohort <- .point_event_condition_cohort(
+    concept_id = 192671L,
+    concept_name = "Simulated gastrointestinal hemorrhage"
   )
   celecoxib_cohort <- Capr::cohort(
     entry = Capr::entry(
@@ -375,6 +396,20 @@ build_review_causal_graph <- function() {
         type = "capr",
         definition = ulcer_cohort,
         alias = "ulcerStarts"
+      )
+      graph <- CausalGraph::bindPhenotype(
+        causalGraph = graph,
+        node = "Recorded prior hypertension",
+        type = "capr",
+        definition = hypertension_cohort,
+        alias = "hypertensionStarts"
+      )
+      graph <- CausalGraph::bindPhenotype(
+        causalGraph = graph,
+        node = "Recorded prior CAD",
+        type = "capr",
+        definition = cad_cohort,
+        alias = "cadStarts"
       )
       graph <- CausalGraph::bindPhenotype(
         causalGraph = graph,
