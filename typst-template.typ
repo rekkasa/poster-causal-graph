@@ -137,6 +137,21 @@
 }
 
 #set table(
-  inset: 6pt,
-  stroke: none
+  inset: (x: 5pt, y: 5pt),
+  stroke: (x, y) => (
+    top: if y == 0 { 1.1pt + rgb("#1f2937") } else { none },
+    bottom: if y == 0 {
+      0.8pt + rgb("#4b5563")
+    } else {
+      0.35pt + rgb("#e5e7eb")
+    },
+  ),
+  fill: (_, y) => if y == 0 {
+    rgb("#eaf0f6")
+  } else if calc.even(y) {
+    rgb("#f8fafc")
+  } else {
+    white
+  },
 )
+#show table.cell.where(y: 0): set text(weight: "bold", fill: rgb("#111827"))

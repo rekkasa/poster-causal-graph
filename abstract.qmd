@@ -341,7 +341,7 @@ format_nsaid_summary_table <- function(
         model == "PS-stratified" ~ as.character(
           x = glue::glue(
             "AUC {fmt_num(ps_auc)}; max SMD ",
-            "{fmt_num(max_abs_smd_before)}->{fmt_num(max_abs_smd_after)}",
+            "{fmt_num(max_abs_smd_before)}\u2192{fmt_num(max_abs_smd_after)}",
             .na = "NA"
           )
         ),
@@ -431,12 +431,160 @@ if (file.exists(db_path)) {
 #| dev: ragg_png
 #| tbl-cap: "Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations against the simulator's true conditional HR of 0.705 (log HR = -0.35, protective for celecoxib vs. pooled non-selective NSAIDs). Confounding by indication pushes crude HRs above 1.0; 5-variable DAG adjustment and 111-proxy PS stratification move on-treatment estimates toward 0.705 (0.85–0.92), while unmeasured confounding (`u_unobs`, `u_unobs_3`), treatment discontinuation in 365-day ITT, and small event counts keep estimates attenuated and imprecise."
 #| tbl-colwidths: [14, 18, 11, 16, 19, 22]
-if (!is.null(x = nsaid_summary_table)) {
-  knitr::kable(
-    x = nsaid_summary_table,
-    format = "pipe",
-    align = c("l", "l", "c", "c", "c", "l")
+escape_typst_cell <- function(text) {
+  text |>
+    as.character() |>
+    stringr::str_replace_all(
+      pattern = "([\\\\#$*_<>@\\[\\]])",
+      replacement = "\\\\\\1"
+    )
+}
+
+build_nsaid_typst_table <- function(summary_table) {
+  col_names <- names(summary_table)
+  header_cells <- purrr::map_chr(
+    .x = col_names,
+    .f = function(col_name) {
+      as.character(
+        x = glue::glue(
+          "[*{escape_typst_cell(col_name)}*]"
+        )
+      )
+    }
   )
+  header_line <- stringr::str_c(
+    "  table.header(",
+    stringr::str_c(
+      header_cells,
+      collapse = ", "
+    ),
+    "),"
+  )
+
+  analysis_runs <- rle(
+    x = as.character(
+      x = summary_table$Analysis
+    )
+  )
+  group_starts <- cumsum(
+    x = c(
+      1L,
+      analysis_runs$lengths[-length(analysis_runs$lengths)]
+    )
+  )
+  group_spans <- stats::setNames(
+    object = analysis_runs$lengths,
+    nm = as.character(
+      x = group_starts
+    )
+  )
+
+  n_rows <- nrow(summary_table)
+  body_lines <- purrr::map_chr(
+    .x = seq_len(
+      length.out = n_rows
+    ),
+    .f = function(row_idx) {
+      row_key <- as.character(
+        x = row_idx
+      )
+      is_group_start <- row_key %in% names(group_spans)
+      prefix <- if (is_group_start && row_idx > 1L) {
+        "  table.hline(stroke: 0.75pt + rgb(\"#6b7280\")),\n"
+      } else if (row_idx > 1L) {
+        "  table.hline(stroke: 0.35pt + rgb(\"#e5e7eb\")),\n"
+      } else {
+        ""
+      }
+      analysis_cell <- if (is_group_start) {
+        span <- group_spans[[row_key]]
+        label <- escape_typst_cell(
+          text = summary_table$Analysis[[row_idx]]
+        )
+        as.character(
+          x = glue::glue(
+            "table.cell(rowspan: {span}, align: left + horizon, ",
+            "fill: white)[*{label}*]"
+          )
+        )
+      } else {
+        NA_character_
+      }
+      other_cells <- purrr::map_chr(
+        .x = col_names[-1L],
+        .f = function(col_name) {
+          cell_text <- escape_typst_cell(
+            text = summary_table[[col_name]][[row_idx]]
+          )
+          as.character(
+            x = glue::glue(
+              "[{cell_text}]"
+            )
+          )
+        }
+      )
+      all_cells <- if (is.na(x = analysis_cell)) {
+        other_cells
+      } else {
+        c(analysis_cell, other_cells)
+      }
+      stringr::str_c(
+        prefix,
+        "  ",
+        stringr::str_c(
+          all_cells,
+          collapse = ", "
+        ),
+        ","
+      )
+    }
+  )
+
+  stringr::str_c(
+    c(
+      "#block(width: 100%)[",
+      "#set text(size: 8.8pt)",
+      "#table(",
+      "  columns: (13%, 22%, 11%, 15%, 16%, 23%),",
+      "  align: (left, left, center, center, center, left),",
+      "  inset: (x: 4.5pt, y: 4.5pt),",
+      "  stroke: none,",
+      "  fill: (x, y) => if y == 0 {",
+      "    rgb(\"#eaf0f6\")",
+      "  } else if x == 0 {",
+      "    white",
+      "  } else if calc.even(y) {",
+      "    rgb(\"#f8fafc\")",
+      "  } else {",
+      "    white",
+      "  },",
+      "  table.hline(stroke: 1.2pt + rgb(\"#1f2937\")),",
+      header_line,
+      "  table.hline(stroke: 0.85pt + rgb(\"#374151\")),",
+      body_lines,
+      "  table.hline(stroke: 1.2pt + rgb(\"#1f2937\")),",
+      ")",
+      "]"
+    ),
+    collapse = "\n"
+  )
+}
+
+if (!is.null(x = nsaid_summary_table)) {
+  if (knitr::pandoc_to(fmt = "typst")) {
+    knitr::raw_block(
+      x = build_nsaid_typst_table(
+        summary_table = nsaid_summary_table
+      ),
+      type = "typst"
+    )
+  } else {
+    knitr::kable(
+      x = nsaid_summary_table,
+      format = "pipe",
+      align = c("l", "l", "c", "c", "c", "l")
+    )
+  }
 } else {
   knitr::asis_output(
     x = stringr::str_c(

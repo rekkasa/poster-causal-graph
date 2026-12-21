@@ -1,3 +1,28 @@
 a {
   color: #0563c1;
 }
+
+table {
+  border-collapse: collapse;
+  border-top: 2px solid #1f2937;
+  border-bottom: 2px solid #1f2937;
+  font-size: 0.92rem;
+  width: 100%;
+}
+
+table thead th {
+  background-color: #eaf0f6;
+  color: #111827;
+  font-weight: 600;
+  border-bottom: 1.5px solid #374151;
+  padding: 0.5rem 0.6rem;
+}
+
+table tbody td {
+  border-bottom: 1px solid #e5e7eb;
+  padding: 0.45rem 0.6rem;
+}
+
+table tbody tr:nth-child(even) {
+  background-color: #f8fafc;
+}
