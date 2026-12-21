@@ -38,44 +38,128 @@ It supports [Capr] cohort definitions and ATLAS JSON, and allows investigators
 to export and import the graph together with its definitions.
 
 We studied a 50,000-person simulated general-practice OMOP database generated
-with [omopsim] through [omopsimR]. Among adults with osteoarthritis, we compared
-eligible initiators of celecoxib with eligible initiators of pooled
-diclofenac, naproxen and ibuprofen, three non-steroidal anti-inflammatory drugs
-(NSAIDs). The clinical question concerned true gastrointestinal (GI) bleeding,
-with death before bleeding treated as a competing event. We analyzed the first
-recorded GI bleed on days 1–365 after eligible recorded initiation, censoring at
-death without a bleed, end of observation, or day 365. People with prior GI
-bleeding were eligible.
+with [omopsim] through [omopsimR] (reference run `gp-50000-20261217-v2`,
+configured by `config/simulation-50k.yaml` with seed 42). Among adults with
+osteoarthritis, we compared eligible initiators of celecoxib with eligible
+initiators of pooled diclofenac, naproxen, and ibuprofen, three non-steroidal
+anti-inflammatory drugs (NSAIDs). Eligible 2024 initiators with index dates up
+to `2024-12-30` were retained, and people with prior GI bleeding were eligible.
+The clinical question concerned true gastrointestinal (GI) bleeding, with death
+before bleeding treated as a competing event.
 
-In the simplified clinical DAG, the saved baseline backdoor set comprised age
-at initiation and recorded prior peptic ulcer disease. Age was the index
-calendar year minus the bound year of birth, and prior ulcer was any dated
-event from the bound [Capr] cohort on days −365 through −1. The workflow linked
-these measurements to the prepared eligible cohorts and recorded follow-up,
-then fitted an unpenalized cause-specific Cox model in [CohortMethod] with
-treatment and these two covariates, alongside a treatment-only reference on the
-same population. No propensity score was used. In a second DAG based on the
-simulator's data-generating process, we queried baseline adjustment sets with
-access to exact simulator variables and again using only variables directly
-represented in OMOP records.
+We evaluated three follow-up estimands for the first recorded GI bleed. In the
+**primary on-treatment follow-up**, risk began on day 1 of the initial
+continuous treatment era (allowing a 60-day refill persistence gap and uncapped
+at 365 days), with censoring at treatment end, death without a bleed, or end of
+observation. In the **day-46 landmark sensitivity analysis**, on-treatment risk
+began on day 46 to mitigate general-practice discharge coding lag (up to 45
+days), excluding initiators with zero risk days, recorded bleeds on days 1–45,
+or follow-up shorter than 46 days. The **365-day intention-to-treat (ITT)
+reference** followed days 1–365 regardless of treatment discontinuation, with
+censoring at death without a bleed, end of observation, or day 365.
+
+In the expanded 9-node simplified clinical DAG, the saved baseline backdoor set
+comprised five variables: age at initiation (index calendar year minus the
+bound `year_of_birth`) and four recorded prior [Capr] condition phenotypes —
+peptic ulcer disease, hypertension, coronary artery disease (CAD), and GI
+bleeding. Baseline condition covariates were queried in [FeatureExtraction]
+over days `-99999` through `-1` (approximating all available pre-index history
+for this study); SQL `baseline_flags` in the `results.*` cohort tables use all
+strictly pre-index records (`condition_start_date <= index_date - 1`). We
+linked these measurements to the prepared eligible cohorts and recorded
+follow-up, then fitted an unpenalized cause-specific Cox model in
+[CohortMethod] with treatment and these five covariates, alongside a
+treatment-only crude model on the same population.
+
+Separately, we fitted an L1-regularized propensity score (PS) in
+[CohortMethod] using observable strictly pre-index (`endDays = -1`) clinical,
+medication, laboratory, and healthcare-utilization proxies; the proxy set
+targets latent baseline comorbidities and frailty (`u1`, `u2`, `u5`) through
+imperfectly measured OMOP records while explicitly excluding care-site/provider
+instruments (to avoid Z-bias / bias amplification), study NSAIDs and their
+descendants, and post-index records. The primary PS estimator was 5-stratum
+stratification (`PS-stratified`); the secondary estimator was 1:4
+variable-ratio caliper matching (`PS-matched`). The proxies cannot directly
+measure the unmeasured common causes `u_unobs` or `u_unobs_3`, and covariate
+balance does not prove absence of unmeasured confounding.
+
+Under the primary on-treatment design, empirical calibration used 25 embedded
+synthetic negative-control condition outcomes (`Synthetic control:*`) for both
+the `PS-stratified` and DAG-adjusted estimators, fitting a deterministic
+empirical null (`EmpiricalCalibration::fitNull()`) whenever at least five
+controls were estimable and calibrating confidence intervals and two-sided
+`p`-values. Negative-control calibration reflects residual systematic error
+captured by the selected synthetic controls under [EmpiricalCalibration]
+assumptions; it does not directly measure the contribution of either
+individual unmeasured confounder or prove causal identification.
+
+In a second DAG based on the simulator's data-generating process, we queried
+baseline adjustment sets with access to exact simulator variables and again
+using only variables directly represented in OMOP records. With OMOP records
+alone, two unmeasured common causes, `u_unobs` and `u_unobs_3`, left backdoor
+paths open.
 
 ## Results
 
-In the simplified DAG, adjusting for age at initiation and recorded prior
-peptic ulcer disease blocked all backdoor paths. The package's optimal
-adjustment set also included prior GI bleeding and proton pump inhibitor (PPI)
-use during follow-up, so it could not be implemented using baseline data alone.
-In the simulator-informed DAG, we found a baseline backdoor set when exact
-simulator variables were available. With OMOP records alone, an unmeasured
-common cause of treatment choice and bleeding left a backdoor path open.
+In the expanded 9-node simplified clinical DAG, adjusting for the five baseline
+variables (age, prior ulcer, prior hypertension, prior CAD, and prior GI
+bleeding) blocked all backdoor paths. The package's optimal adjustment set
+additionally included active PPI use during follow-up, so it could not be
+implemented using baseline data alone. In the simulator-informed DAG, a
+baseline backdoor set existed when exact simulator variables were available;
+with OMOP records alone, backdoor paths remained open through the unmeasured
+common causes `u_unobs` and `u_unobs_3`.
 
-Of 5,731 eligible initiators, 5,728 contributed post-index time at risk. Three
-initiators had no follow-up after the index day. There were 26 first recorded
-GI bleeds among 2,912 celecoxib initiators and 17 among 2,816 pooled comparator
-initiators. The DAG-adjusted cause-specific hazard ratio for celecoxib versus
-the pooled comparator was 1.16 (95% profile-likelihood CI 0.62–2.22). The crude
-hazard ratio on the same population was 1.50 (95% profile-likelihood CI
-0.82–2.82).
+Of 6,106 eligible initiators (3,094 celecoxib; 3,012 pooled comparator), 6,103
+contributed post-index time at risk (3 had zero days at risk: 2 celecoxib and 1
+comparator). Under primary on-treatment follow-up (median 337 days; 329.5
+celecoxib and 344.5 comparator), there were 74 first recorded GI bleeds: 39
+among 3,092 celecoxib initiators and 35 among 3,011 comparator initiators. The
+crude cause-specific hazard ratio (HR) was 1.17 (95% profile-likelihood CI
+0.74–1.86), and the 5-variable DAG-adjusted HR was 0.88 (95% profile-likelihood
+CI 0.54–1.42). The proxy `PS-stratified` HR was 0.91 (95% profile-likelihood CI
+0.56–1.47), using 111 extracted proxies (30 nonzero) with AUC 0.64, equipoise
+93.2%, and maximum |SMD| reduced from 0.42 to 0.05; the secondary 1:4
+`PS-matched` HR was 1.18 (95% CI 0.56–2.48; 31/2,442 vs 35/3,010; maximum |SMD|
+0.07).
+
+With empirical calibration under the primary on-treatment design, all 25/25
+synthetic negative controls were estimable for `PS-stratified` (empirical null
+mean 0.00, SD 0.15), yielding a calibrated HR of 0.90 (95% CI 0.52–1.58,
+`p = 0.72`). For the DAG-adjusted estimator, 14/25 controls were estimable; 11
+controls were skipped because of zero events in a covariate level
+(`zero_events_in_covariate_level` in rare binary baseline covariates), with
+empirical null mean -0.05 and SD 0.16, yielding a calibrated HR of 0.92 (95% CI
+0.52–1.64, `p = 0.78`).
+
+In the day-46 landmark sensitivity analysis (5,743 at risk after excluding 3
+zero-day entries, 7 recorded bleeds on days 1–45, and 353 subjects with fewer
+than 46 days of follow-up; 67 bleeds: 34/2,902 vs 33/2,841), estimates were
+consistent: crude HR 1.09 (0.68–1.77), DAG-adjusted HR 0.85 (0.51–1.41),
+`PS-stratified` HR 0.86 (0.52–1.42), and `PS-matched` HR 0.73 (0.29–1.78).
+Under the 365-day ITT reference (44 bleeds: 27/3,092 vs 17/3,011), point
+estimates shifted upward relative to on-treatment follow-up: crude HR 1.56
+(0.86–2.92), DAG-adjusted HR 1.08 (0.58–2.08), `PS-stratified` HR 1.14
+(0.61–2.17), and `PS-matched` HR 1.20 (0.60–2.42).
+
+| Analysis | Model | Events (Cel / Comp) | At-risk (Cel / Comp) | HR (95% CI) | Notes |
+|---|---|---|---|---|---|
+| Primary | Crude | 39 / 35 | 3,092 / 3,011 | 1.17 (0.74–1.86) | Treatment-only |
+| Primary | DAG-adjusted | 39 / 35 | 3,092 / 3,011 | 0.88 (0.54–1.42) | 5 covariates |
+| Primary | PS-stratified | 39 / 35 | 3,092 / 3,011 | 0.91 (0.56–1.47) | AUC 0.64; max SMD 0.42->0.05 |
+| Primary | PS-matched (1:4) | 31 / 35 | 2,442 / 3,010 | 1.18 (0.56–2.48) | max \|SMD\| 0.07 |
+| Primary | PS-stratified (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.90 (0.52–1.58) | 25/25 NCOs; null 0.00 (SD 0.15) |
+| Primary | DAG-adjusted (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.92 (0.52–1.64) | 14/25 NCOs (11 skipped); null -0.05 (SD 0.16) |
+| Day-46 | Crude | 34 / 33 | 2,902 / 2,841 | 1.09 (0.68–1.77) | Excludes 7 bleeds, 353 short FU |
+| Day-46 | DAG-adjusted | 34 / 33 | 2,902 / 2,841 | 0.85 (0.51–1.41) | 5 covariates |
+| Day-46 | PS-stratified | 34 / 33 | 2,902 / 2,841 | 0.86 (0.52–1.42) | AUC 0.64; max SMD 0.42->0.05 |
+| Day-46 | PS-matched (1:4) | 21 / 33 | 2,313 / 2,840 | 0.73 (0.29–1.78) | max \|SMD\| 0.06 |
+| 365-day ITT | Crude | 27 / 17 | 3,092 / 3,011 | 1.56 (0.86–2.92) | Treatment-only |
+| 365-day ITT | DAG-adjusted | 27 / 17 | 3,092 / 3,011 | 1.08 (0.58–2.08) | 5 covariates |
+| 365-day ITT | PS-stratified | 27 / 17 | 3,092 / 3,011 | 1.14 (0.61–2.17) | AUC 0.64; max SMD 0.42->0.05 |
+| 365-day ITT | PS-matched (1:4) | 18 / 17 | 2,442 / 3,010 | 1.20 (0.60–2.42) | max \|SMD\| 0.07 |
+
+: Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations. {#tbl-nsaid-results tbl-colwidths="[14,18,11,16,19,22]"}
 
 We also defined candidate dated phenotypes for proton pump inhibitor starts and
 GI bleed diagnoses. The definitions use simulator-specific concept sets and have
@@ -83,20 +167,41 @@ not been clinically validated.
 
 ## Conclusions
 
-[CausalGraph] links proposed adjustment variables to the phenotype definitions
-used to measure them. The worked example produced a DAG-adjusted estimate for
-recorded GI bleeding from the saved baseline adjustment set and its bound
-phenotypes. Because an unmeasured common cause left a backdoor path open in the
-simulator-informed DAG, these OMOP data and this adjustment do not establish
-that the true causal effect is identified. Future work will assess and
-clinically validate the candidate phenotypes.
+[CausalGraph] connects causal assumptions to the phenotype measurements used to
+implement them through an executable adjustment-to-estimation workflow. In our
+example, the saved five-variable baseline adjustment set and its bound
+phenotypes produced a DAG-adjusted on-treatment estimate for recorded GI
+bleeding, while the primary proxy PS and calibrated analyses gave similar point
+estimates with wide confidence intervals.
+
+Limitations remain. Recorded OMOP proxies are imperfect measurements of
+baseline confounders: although the proxy set targets latent baseline
+comorbidities and frailty (`u1`, `u2`, `u5`) while excluding care-site/provider
+instruments to avoid Z-bias / bias amplification, study NSAIDs and descendants,
+and post-index records, it cannot directly observe the unmeasured common causes
+`u_unobs` or `u_unobs_3`, and good covariate balance does not prove absence of
+unmeasured confounding. Negative-control empirical calibration quantifies
+residual systematic error reflected by the selected synthetic negative-control
+outcomes under [EmpiricalCalibration] assumptions (here it widened confidence
+intervals and, for DAG-adjusted calibration, 11 of 25 controls were skipped
+because of zero events in rare binary baseline covariate levels), but it does
+not directly measure the contribution of either individual unmeasured
+confounder (`u_unobs` or `u_unobs_3`) and does not prove causal identification
+of true GI bleeding. Because unmeasured common causes (`u_unobs`, `u_unobs_3`)
+left backdoor paths open in the simulator-informed OMOP DAG, these data and
+adjustment do not establish identification of the true causal effect. Candidate
+[Capr] phenotypes remain simulator-specific and have not been clinically
+validated; future work will assess and clinically validate them.
 
 ## Illustrative code and DAG
 
-The example below constructs the simplified clinical graph. The exposure is
-the clinical initiation choice, not a dispensing record, and the outcome is
-a true bleed, not a diagnosis code. We treat active NSAID exposure as
-unobserved; active PPI and recorded histories are observed.
+The example below constructs the simplified 9-node clinical DAG matching the
+topology and outcome meaning of `build_review_causal_graph()`: outcome `GI
+bleed during follow-up`, five baseline confounders, observed active PPI, and
+unobserved active NSAID. The exposure is the clinical initiation choice, not a
+dispensing record, and the outcome is a true bleed, not a diagnosis code. We
+treat active NSAID exposure as unobserved; active PPI and recorded histories
+are observed.
 
 ```{r}
 #| label: build-graph
@@ -106,25 +211,40 @@ graph <- CausalGraph::emptyCausalGraph(
 ) |>
   CausalGraph::addNode(
     name = c(
-      "Age", "Prior ulcer", "Prior GI bleed", "NSAID initiation choice",
-      "Active NSAID", "Active PPI", "GI bleed within 365 days"
+      "Age", "Prior ulcer", "Prior hypertension", "Prior CAD",
+      "Prior GI bleed", "NSAID initiation choice", "Active NSAID",
+      "Active PPI", "GI bleed during follow-up"
     )
   ) |>
   CausalGraph::addCausal(
     cause = "Age",
     effect = c(
-      "NSAID initiation choice", "Active PPI", "GI bleed within 365 days"
+      "NSAID initiation choice", "Active PPI", "GI bleed during follow-up"
     )
   ) |>
   CausalGraph::addCausal(
     cause = "Prior ulcer",
     effect = c(
-      "NSAID initiation choice", "Active PPI", "GI bleed within 365 days"
+      "NSAID initiation choice", "Active PPI", "GI bleed during follow-up"
+    )
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior hypertension",
+    effect = c(
+      "NSAID initiation choice", "Prior CAD", "GI bleed during follow-up"
+    )
+  ) |>
+  CausalGraph::addCausal(
+    cause = "Prior CAD",
+    effect = c(
+      "NSAID initiation choice", "GI bleed during follow-up"
     )
   ) |>
   CausalGraph::addCausal(
     cause = "Prior GI bleed",
-    effect = "GI bleed within 365 days"
+    effect = c(
+      "NSAID initiation choice", "GI bleed during follow-up"
+    )
   ) |>
   CausalGraph::addCausal(
     cause = "NSAID initiation choice",
@@ -132,13 +252,13 @@ graph <- CausalGraph::emptyCausalGraph(
   ) |>
   CausalGraph::addCausal(
     cause = c("Active NSAID", "Active PPI"),
-    effect = "GI bleed within 365 days"
+    effect = "GI bleed during follow-up"
   ) |>
   CausalGraph::setExposure(
     node = "NSAID initiation choice"
   ) |>
   CausalGraph::setOutcome(
-    node = "GI bleed within 365 days"
+    node = "GI bleed during follow-up"
   ) |>
   CausalGraph::setUnobserved(
     node = "Active NSAID"
@@ -147,7 +267,7 @@ graph <- CausalGraph::emptyCausalGraph(
 
 ```{r}
 #| label: fig-nsaid-dag
-#| fig-cap: "Simplified clinical DAG for NSAID initiation and gastrointestinal bleeding. Active NSAID is marked unobserved; active PPI is observed. Both are follow-up trajectories."
+#| fig-cap: "Simplified 9-node clinical DAG for NSAID initiation and gastrointestinal bleeding. The outcome is `GI bleed during follow-up`; five baseline confounders precede initiation. Active NSAID is marked unobserved and active PPI is observed; both are follow-up trajectories."
 #| fig-width: 11
 #| fig-height: 4
 #| out-width: 100%
@@ -162,9 +282,10 @@ CausalGraph::plotCausalGraph(
   )
 ```
 
-We query backdoor adjustment sets on the displayed graph. Active PPI remains
-available to the query, although it is a follow-up variable; the returned set
-must therefore be checked for suitability as a baseline adjustment set.
+We query backdoor adjustment sets on the displayed graph; the returned set
+comprises the five baseline nodes. Active PPI remains available to the query as
+a follow-up variable, so returned sets must be checked for suitability as
+baseline adjustment sets.
 
 ```{r}
 #| label: adjustment-query
@@ -177,10 +298,12 @@ adjustment[[1L]]$backdoor$nodes
 ```
 
 A phenotype binding connects a graph node to a proposed measurement. The
-following example binds dated ulcer diagnoses to the prior-ulcer node.
-Identifying diagnoses *before* initiation requires a separate comparison with
-index dates. This example requires the optional [Capr] package and is shown
-without execution or cohort generation.
+following example binds dated ulcer diagnoses to the prior-ulcer node. The full
+workflow additionally binds point-event [Capr] cohorts for prior hypertension
+(`320128L`), prior CAD (`317576L`), and prior GI bleeding (`192671L`), alongside
+`year_of_birth` for the age node. Identifying diagnoses *before* initiation
+requires a separate comparison with index dates. These examples require the
+optional [Capr] package and are shown without execution or cohort generation.
 
 ```{r}
 #| label: phenotype-binding
@@ -296,11 +419,17 @@ remaining selection and validation steps.
 ### From saved adjustment set to fitted model
 
 The snippets above illustrate measurement definitions. The fitted workflow uses
-the saved baseline adjustment set in `build_review_causal_graph()` and the
-already-prepared `results.cohort` and `results.nsaid_follow_up` tables. The
-modeled exposure and outcome are based on recorded dates; the active
-`yearOfBirth` and `ulcerStarts` bindings supply only the two baseline
-covariates. PPI use during follow-up is outside that baseline set.
+the saved five-variable baseline adjustment set in `build_review_causal_graph()`
+— the active bindings `yearOfBirth`, `ulcerStarts`, `hypertensionStarts`,
+`cadStarts`, and `giBleedStarts` over `FeatureExtraction` lookback `-99999L`
+through `-1L` — and the prepared `results.cohort_on_treatment` and
+`results.nsaid_on_treatment` tables (with `results.cohort` and
+`results.nsaid_follow_up` retained for the 365-day ITT reference). The modeled
+exposure and outcome are based on recorded dates; the active bindings supply
+the five baseline covariates, while PPI use during follow-up is outside that
+baseline set. Observable proxy covariates are defined in `R/nsaid_ps_proxies.R`,
+and negative-control empirical calibration is implemented in
+`R/nsaid_negative_controls.R`.
 
 ```{r}
 #| label: cohortmethod-workflow
@@ -311,7 +440,9 @@ for (path in c(
   "scripts/review-causal-graph-generation.R",
   "R/dag_baseline_covariates.R",
   "R/nsaid_study_population.R",
-  "R/nsaid_outcome_models.R"
+  "R/nsaid_outcome_models.R",
+  "R/nsaid_ps_proxies.R",
+  "R/nsaid_negative_controls.R"
 )) {
   source(path)
 }
@@ -324,32 +455,80 @@ baseline$covariate_map[, c(
 
 result <- with_nsaid_study_population(
   graph = analysis_graph,
-  db_path = "simulation-output/gp-50000-20261217/omopsim.duckdb",
-  run = fit_nsaid_outcome_models
+  db_path = "simulation-output/gp-50000-20261217-v2/omopsim.duckdb",
+  follow_up_mode = "on_treatment",
+  extra_covariate_settings = create_nsaid_proxy_covariate_settings(),
+  run = function(study) {
+    direct <- fit_nsaid_outcome_models(study)
+    ps_result <- fit_nsaid_ps_proxy_models(
+      study,
+      number_of_strata = 5L,
+      include_matched = TRUE,
+      seed = 42L
+    )
+    ps_primary <- ps_result$estimates[
+      ps_result$estimates$model == "PS-stratified",
+      ,
+      drop = FALSE
+    ]
+    dag_primary <- direct$estimates[
+      direct$estimates$model == "Adjusted",
+      ,
+      drop = FALSE
+    ]
+    list(
+      direct = direct$estimates,
+      ps = ps_result$estimates,
+      ps_calibration = run_nsaid_negative_control_calibration(
+        study = study,
+        primary_estimate = ps_primary,
+        method = "ps_stratified",
+        stratum_assignments = ps_result$stratum_assignments,
+        min_estimable = 5L
+      ),
+      dag_calibration = run_nsaid_negative_control_calibration(
+        study = study,
+        primary_estimate = dag_primary,
+        method = "dag_adjusted",
+        min_estimable = 5L
+      )
+    )
+  }
 )
-result$estimates
+result$direct
+result$ps
+result$ps_calibration$calibrated
+result$dag_calibration$calibrated
 ```
 
-The reported results come from `gp-50000-20261217`, the 50,000-person
-simulation run configured by `config/simulation-50k.yaml`. The committed
-`config/simulation.yaml` is the default 10,000-person configuration, and
-`report.qmd` and `causal-graphs.qmd` remain the historical phenotype and
-graph-diagnostic reports. From the project root, generate the gitignored
-reference database and fit the models with:
+The reported results come from `gp-50000-20261217-v2`, the 50,000-person
+simulation run configured by `config/simulation-50k.yaml` with seed 42. The
+committed `config/simulation.yaml` is the default 10,000-person configuration
+for `simulation-output/gp-pilot`, and `report.qmd` and `causal-graphs.qmd`
+remain the historical phenotype and graph-diagnostic reports. From the project
+root, generate the gitignored reference database and fit the models with:
 
 ```sh
 Rscript scripts/generate_simulated_cohorts.R \
-  simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+  simulation-output/gp-50000-20261217-v2 config/simulation-50k.yaml
 Rscript scripts/fit-nsaid-outcome-models.R \
-  simulation-output/gp-50000-20261217/omopsim.duckdb
+  simulation-output/gp-50000-20261217-v2/omopsim.duckdb \
+  --out-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_estimates.csv \
+  --out-nco-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_nco_audit.csv \
+  --out-summary-json simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_summary.json
 ```
 
 Generating the database requires the pinned `omopsimR` installation documented
-in `README.md`. Fitting reads a temporary copy of the database without modifying
-the source file. Rendering shows the example without executing it.
+in `README.md`. The analysis CLI runs the primary on-treatment pass with both
+calibrations, the day-46 landmark sensitivity, and the 365-day ITT reference;
+the export flags write the estimates, negative-control audit, and summary JSON.
+Fitting reads a temporary copy of the database without modifying the source
+file. Rendering shows the example without executing it.
 
 [CausalGraph]: https://github.com/rekkasa/CausalGraph
 [Capr]: https://ohdsi.github.io/Capr/
 [CohortMethod]: https://ohdsi.github.io/CohortMethod/
+[EmpiricalCalibration]: https://ohdsi.github.io/EmpiricalCalibration/
+[FeatureExtraction]: https://ohdsi.github.io/FeatureExtraction/
 [omopsim]: https://egillax.github.io/omopsim/
 [omopsimR]: https://egillax.github.io/omopsim/

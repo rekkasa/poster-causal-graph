@@ -21,14 +21,44 @@ specification, build an oracle or OMOP view, and query the adjustment diagnostic
 [`causal-graphs.qmd`](../causal-graphs.qmd) is the structural scientific
 report. [`report.qmd`](../report.qmd) is a separate simplified demonstration
 with clinical exposure and outcome endpoints and a separate measurement sketch.
-The project also generates synthetic recorded cohorts, links the simplified
-DAG's saved baseline adjustment set (`Age at initiation` and `Recorded prior
-peptic ulcer disease`) to `CohortMethod` covariates and study populations, and
-fits unpenalized adjusted and crude cause-specific Cox models for first
-recorded GI bleeding (reported for the 50,000-person run in
-[`abstract.qmd`](../abstract.qmd)). It still does not clinically validate
-phenotypes or claim identification of true GI bleeding under the OMOP-only
-graph. The committed [`config/simulation.yaml`](../config/simulation.yaml)
+The project also generates synthetic recorded cohorts and implements the full
+Stages 1–7 analysis workflow. It links the expanded 9-node clinical DAG's saved
+five-variable baseline backdoor adjustment set (`Age at initiation`,
+`Recorded prior peptic ulcer disease`, `Recorded prior hypertension`,
+`Recorded prior CAD`, and `Recorded prior GI bleeding`) to `CohortMethod`
+covariates using a `FeatureExtraction` lookback of `-99999L` through `-1L`
+(approximating all available pre-index history for this study; not literally
+infinite). It supports primary **uncapped on-treatment follow-up** (60-day
+refill persistence gap; days 1+, not capped at 365 days) alongside a day-46
+general-practice discharge coding-lag landmark sensitivity and a **365-day
+intention-to-treat (ITT) reference** (days 1–365). It fits unpenalized
+adjusted and crude cause-specific Cox models for first recorded GI bleeding,
+fits a Z-bias-guarded observable proxy propensity-score workflow (primary
+5-stratum stratification and optional 1:4 caliper matching), and runs
+negative-control empirical calibration for both primary estimators. Verified
+results for `simulation-output/gp-50000-20261217-v2` are reported in
+[`abstract.qmd`](../abstract.qmd).
+
+The workflow still does not clinically validate phenotypes or claim
+identification of true GI bleeding under the OMOP-only simulator-informed
+graph. Candidate `Capr` phenotypes use simulator-specific concept sets and are
+not clinically validated, and the simulator-informed OMOP DAG leaves backdoor
+paths open through unmeasured common causes (`u_unobs` and `u_unobs_3`). The
+observable propensity-score proxy set targets latent baseline comorbidities and
+frailty (`u1`, `u2`, `u5`) through imperfectly measured OMOP records while
+excluding provider/care-site instruments (to avoid Z-bias / bias amplification),
+study NSAIDs and descendants, and post-index records; it cannot directly
+measure `u_unobs` or `u_unobs_3`, and good covariate balance does not prove
+absence of unmeasured confounding. Negative-control empirical calibration
+reflects residual systematic error captured by the selected synthetic
+negative-control outcomes under `EmpiricalCalibration` assumptions; it never
+directly measures the contribution of either individual unmeasured confounder
+(`u_unobs` or `u_unobs_3`) and does not prove causal identification. In the
+verified primary DAG-adjusted calibration, 11 of 25 controls were skipped
+because of `zero_events_in_covariate_level` in rare binary baseline
+covariates.
+
+The committed [`config/simulation.yaml`](../config/simulation.yaml)
 defaults to a 10,000-person pilot in `simulation-output/gp-pilot`;
 [`causal-graphs.qmd`](../causal-graphs.qmd) and
 [`report.qmd`](../report.qmd) remain the historical graph-diagnostic and
@@ -67,25 +97,83 @@ phenotype reports, while
    reads the YAML population size and the validated frozen graph specification,
    writes an effective JSON, and calls `omopsimR` to generate Parquet. It
    materializes CDM data in DuckDB without loading oracle tables. It then
-   builds recorded cohorts transactionally, validates follow-up and summaries,
-   and publishes a database, CSV, effective JSON, and Parquet output.
+   builds recorded cohorts transactionally, retaining eligible 2024 initiators
+   (`index_date < calendar_end`, up to `2024-12-30` in the 50,000-person
+   reference run) and widening recorded baseline condition flags to all
+   strictly pre-index history (`condition_start_date <= index_date - 1`). It
+   writes `results.nsaid_follow_up` and `results.cohort` for the 365-day ITT
+   reference (days 1–365) alongside `results.nsaid_on_treatment` and
+   `results.cohort_on_treatment` for the initial continuous on-treatment episode
+   with a 60-day refill persistence gap, uncapped at 365 days, truncated at
+   treatment end, observation end, or recorded death; both modes require
+   identical eligible subject, arm, and index sets. It validates date ordering,
+   statuses, table parity, and summaries, appends on-treatment counts and
+   medians to `cohort_summary.csv` (`n_on_treatment_gi_bleed`,
+   `pct_on_treatment_gi_bleed`, `median_on_treatment_follow_up_days`), and
+   publishes a database, CSV, effective JSON, and Parquet output.
    [`tests/check-simulated-cohorts.R`](../tests/check-simulated-cohorts.R)
    exercises in-memory fixtures and an optional small end-to-end simulation.
-8. The Tasks 004–008 analysis pipeline adds
-   [`scripts/review-causal-graph-generation.R`](../scripts/review-causal-graph-generation.R),
-   which builds the simplified clinical DAG with `Capr` phenotype bindings and
-   cohort-generation diagnostics. [`R/dag_baseline_covariates.R`](../R/dag_baseline_covariates.R)
-   resolves the saved adjustment set, stages the committed ulcer phenotype in a
-   private database copy, and supplies age and prior-ulcer covariate settings.
-   [`R/nsaid_study_population.R`](../R/nsaid_study_population.R) ingests the
-   prepared cohorts and recorded follow-up into `CohortMethod` and audits
-   subject-level parity. [`R/nsaid_outcome_models.R`](../R/nsaid_outcome_models.R)
-   fits the unpenalized adjusted and crude cause-specific Cox models, and
-   `fit_nsaid_outcome_models()` verifies risk-set identifiability, finite-MLE
-   existence, and Breslow profile-likelihood CI cutoffs before returning
-   estimates. [`scripts/fit-nsaid-outcome-models.R`](../scripts/fit-nsaid-outcome-models.R)
-   exposes that workflow as a CLI, and [`abstract.qmd`](../abstract.qmd) reports
-   the 50,000-person reference analysis.
+8. **Clinical DAG and baseline covariates.**
+   [`scripts/review-causal-graph-generation.R`](../scripts/review-causal-graph-generation.R)
+   builds the 9-node simplified clinical DAG whose outcome is
+   `"GI bleed during follow-up"`, saves the five-node baseline backdoor
+   adjustment set (index `3L`), and binds `Capr` phenotypes for prior peptic
+   ulcer disease (`4027663L`), prior hypertension (`320128L`), prior CAD
+   (`317576L`), prior GI bleeding (`192671L`), exposure, and PPI, plus
+   `yearOfBirth` for age. [`R/dag_baseline_covariates.R`](../R/dag_baseline_covariates.R)
+   resolves that five-row `covariate_map` (Capr lookback `-99999L` through
+   `-1L`), materializes the four baseline phenotype cohorts in
+   `results.dag_baseline_events` through `materialize_dag_baseline_events()`,
+   and supplies covariate settings to a synchronous callback operating on a
+   private DuckDB copy. The committed phenotype bindings use simulator-specific
+   concept sets and are not clinically validated.
+9. **Study-population integration.**
+   [`R/nsaid_study_population.R`](../R/nsaid_study_population.R) stages the
+   prepared cohorts and recorded follow-up into `CohortMethod` through
+   `with_nsaid_study_population()`, supporting
+   `follow_up_mode = c("on_treatment", "itt_365")`, `risk_window_start`
+   (`1L` primary; `46L` day-46 landmark sensitivity), and
+   `extra_covariate_settings` for proxy covariates. It creates read-only
+   `dag_study_cdm` views over the private copy, records landmark exclusion
+   accounting (`n_zero_days_at_risk`, `n_excluded_early_bleed`,
+   `n_excluded_short_follow_up`, `n_at_risk`, `n_events`), audits
+   subject-level parity, and fails closed on older pre-Stage-1 databases that
+   lack on-treatment tables.
+10. **Direct Cox and proxy propensity-score workflows.**
+    [`R/nsaid_outcome_models.R`](../R/nsaid_outcome_models.R) fits
+    five-covariate DAG-adjusted and treatment-only crude unpenalized
+    cause-specific Breslow Cox models with an independent reference fit,
+    risk-set identifiability checks, finite-MLE checks, and profile-likelihood
+    CI cutoff verification. [`R/nsaid_ps_proxies.R`](../R/nsaid_ps_proxies.R)
+    extracts strictly pre-index observable proxies with care-site/provider and
+    study-NSAID/descendant guards, fits cross-validated L1-regularized
+    propensity scores (`seed = 42L`), reports balance SMDs and equipoise, and
+    fits the primary 5-stratum stratified Cox and secondary 1:4 caliper-matched
+    Cox models, reporting unestimable matching non-fatally with diagnostics.
+11. **Negative controls and empirical calibration.**
+    [`R/nsaid_negative_controls.R`](../R/nsaid_negative_controls.R) discovers
+    `Synthetic control:*` condition concepts, stages them in collision-safe
+    per-call ephemeral tables (`dag_nco_outcomes_<hex>`) dropped on exit,
+    verifies subject and PS-stratum alignment across outcome extractions, fits
+    `ps_stratified` and `dag_adjusted` negative-control Cox models with
+    control-level skip reasons, requires at least five estimable controls, and
+    calibrates via deterministic `EmpiricalCalibration::fitNull()`,
+    `convertNullToErrorModel()`, `calibrateConfidenceInterval()`, and
+    `calibrateP()`. Calibration reflects residual systematic error captured by
+    the selected controls under its assumptions; it does not isolate either
+    individual unmeasured confounder (`u_unobs`, `u_unobs_3`) or prove causal
+    identification.
+12. **Integrated CLI and verified reference run.**
+    [`scripts/fit-nsaid-outcome-models.R`](../scripts/fit-nsaid-outcome-models.R)
+    runs the three analysis passes (primary on-treatment, day-46 landmark
+    sensitivity, and 365-day ITT reference), both primary calibrations, and
+    optional atomic CSV, NCO-audit CSV, and summary JSON exports through
+    `--out-csv`, `--out-nco-csv`, and `--out-summary-json`.
+    [`abstract.qmd`](../abstract.qmd) reports the verified
+    `simulation-output/gp-50000-20261217-v2` results; positional-only CLI
+    invocation writes zero files, always uses private temporary database
+    copies, and older pre-Stage-1 databases lacking
+    `results.cohort_on_treatment` fail closed with an actionable error.
 
 The lockfile pins R 4.6.1, CRAN `caugi` 1.4.0, and
 `rekkasa/CausalGraph` at `a478b92e06af0ebaca03e4f1c4754281b8fb54a4`.
@@ -113,29 +201,86 @@ installs upstream `main` instead, which is not guaranteed to reproduce the pin.
   is the first retained true bleed on days 1–365. Surviving through day 365
   is not an eligibility requirement.
 - Two distinct hidden common causes, `u_unobs` and `u_unobs_3`, remain
-  explicit. The OMOP baseline-only diagnostic cannot block the direct
-  `u_unobs_3` path; the conceptual oracle view can use its declared
-  simulator access.
+  explicit. The OMOP baseline-only diagnostic leaves backdoor paths open
+  through both; the conceptual oracle view can use its declared simulator
+  access.
 - The PPI co-start is a sibling draw, not a consequence of NSAID class choice.
   Scheduled windows and time-varying active treatments are distinct.
 - The figure is an induced subset for display. Inference uses the full graph;
   neither the graph nor its adjustment output validates a phenotype or proves
   identification in the recorded eligible sample.
-- The separate demonstration report uses clinical endpoints and summarizes
-  competing death in the true outcome, without making a first-event summary
-  its parent. It treats recorded prior histories and active exposures as
-  observed, and assumes the displayed baseline variables capture relevant
-  common causes. Its baseline backdoor set is age and prior ulcer history.
-  A separate measurement sketch uses dated events to explain recording,
-  index differences, and the recorded outcome. Neither the sketch nor the
-  simplified graph replaces the full structural diagnostic, which retains
-  simulator-specific unmeasured confounders.
-- The recorded cohort uses the first eligible single-arm initiation, adult age,
-  prior osteoarthritis, continuous baseline observation and a 365-day study-drug
-  washout. Follow-up ends at the earliest of day 365, observation end, or
-  recorded death. Summary event percentages describe recorded outcomes among
-  eligible people, not cumulative incidence. Oracle Parquet is retained for
-  future validation but excluded from the analysis database.
+- The historical separate demonstration report (`report.qmd`) uses clinical
+  endpoints and summarizes competing death in the true outcome, without making
+  a first-event summary its parent. It treats recorded prior histories and
+  active exposures as observed, and assumes the displayed baseline variables
+  capture relevant common causes. Its baseline backdoor set is age and prior
+  ulcer history; the current Stage 2 clinical DAG in
+  `scripts/review-causal-graph-generation.R` expands that saved set to age and
+  four recorded prior conditions and labels the outcome `GI bleed during
+  follow-up`. A separate measurement sketch uses dated events to explain
+  recording, index differences, and the recorded outcome. Neither the sketch
+  nor the simplified graph replaces the full structural diagnostic, which
+  retains simulator-specific unmeasured confounders.
+- **Recorded cohorts and follow-up modes.** The recorded cohort retains
+  eligible 2024 initiators (`index_date < calendar_end`; up to `2024-12-30` in
+  the reference run), uses the first eligible single-arm initiation, adult age,
+  prior osteoarthritis, continuous baseline observation and a 365-day
+  study-drug washout, and widens recorded baseline history flags to all
+  strictly pre-index records (`condition_start_date <= index_date - 1`). Two
+  follow-up definitions share identical eligible subject, arm, and index sets:
+  **365-day ITT follow-up** (`results.nsaid_follow_up` and `results.cohort`)
+  ends at the earliest of day 365, observation end, or recorded death; and
+  **primary uncapped on-treatment follow-up**
+  (`results.nsaid_on_treatment` and `results.cohort_on_treatment`) uses the
+  initial continuous treatment era with a 60-day refill persistence gap, is not
+  capped at 365 days, and ends at treatment end, observation end, or recorded
+  death (with death without a bleed competing). Summary event percentages
+  describe recorded outcomes among eligible people, not cumulative incidence.
+  Oracle Parquet is retained for future validation but excluded from the
+  analysis database.
+- **Outcome label reconciliation.** The expanded 9-node clinical DAG uses
+  `"GI bleed during follow-up"` to align with the uncapped primary on-treatment
+  follow-up. The frozen simulator-informed structural DAG in
+  `graph/omopsim-spec.json`, `graph/nodes.csv`, and `graph/edges.csv` keeps its
+  original `"True GI bleed within 365 days"` label and topology untouched.
+- **Day-46 landmark sensitivity.** To reconcile general-practice discharge
+  coding lag (up to 45 days) with a first-event definition, the day-46
+  sensitivity (`risk_window_start = 46L`) uses on-treatment days 46+ and
+  excludes initiators with zero risk days, a recorded GI bleed on days 1–45
+  (`n_excluded_early_bleed`), or follow-up ending before day 46
+  (`n_excluded_short_follow_up`).
+- **FeatureExtraction baseline lookback.** The four baseline condition
+  phenotypes are queried over `startDay = -99999L` through `endDay = -1L`
+  because pinned `FeatureExtraction` 3.15.0 rejects `-Inf` in cohort-based
+  settings. This window approximates all available pre-index history for this
+  study and is not literally infinite; SQL `baseline_flags` in `results.*` use
+  all strictly pre-index records (`condition_start_date <= index_date - 1`).
+- **Z-bias and exposure-leakage guard.** `R/nsaid_ps_proxies.R` sets
+  `useCareSiteId = FALSE`, sets `endDays = -1L`, excludes study NSAIDs and
+  their descendants through a custom builder that works around
+  `FeatureExtraction` 3.15.0 self-mapping behavior, and fails closed through
+  `assert_no_instrument_or_exposure_covariates()` if care-site/provider
+  instruments, study NSAIDs/descendants, or index-day or post-index covariates
+  are present.
+- **Recorded proxy limitations.** The observable propensity-score proxy set
+  targets latent baseline comorbidities/frailty (`u1`, `u2`, `u5`) through
+  imperfectly measured OMOP records while excluding provider/care-site
+  instruments (to avoid Z-bias / bias amplification), study NSAIDs and
+  descendants, and post-index records. It cannot directly measure `u_unobs` or
+  `u_unobs_3`; good covariate balance does not prove absence of unmeasured
+  confounding.
+- **Collision-safe calibration and interpretation boundary.** Per-call
+  ephemeral staging tables (`dag_nco_outcomes_<hex>`) are dropped on exit so
+  both `ps_stratified` and `dag_adjusted` calibrations can run inside one
+  private database callback; explicit subject/stratum alignment avoids assuming
+  interchangeable `rowId`s across separate outcome extractions. Negative-control
+  empirical calibration reflects residual systematic error captured by the
+  selected synthetic controls under `EmpiricalCalibration` assumptions. It does
+  not directly measure the contribution of an individual unmeasured confounder
+  (`u_unobs` or `u_unobs_3`) and does not prove causal identification; in the
+  verified DAG-adjusted primary calibration, 11 of 25 controls were skipped
+  because of `zero_events_in_covariate_level` in rare binary baseline
+  covariates.
 - A fresh output path, exclusive sibling lock, and same-parent staging and
   rename protect completed simulation output from accidental replacement.
   Failures before publication remove the run's staging directory and lock.
@@ -145,8 +290,10 @@ are recorded in [`causal-graphs.qmd`](../causal-graphs.qmd). The original
 implementation plans cover the
 [simulator-informed graph](TASKS/001-define-causal-graphs.qmd) and the
 [clinical demonstration](TASKS/002-define-report-dag.qmd); later plans for
-simulation, the analysis pipeline, and the documentation and identifiability
-fixes (Tasks 003–009) live under `TASKS/`.
+simulation, the analysis pipeline, the documentation and identifiability
+fixes, the Stages 1–7 workflow skeleton, the parent confounder-design
+specification, and Stage 8 (Tasks 003–011 and 019) live under `TASKS/`. The
+complete implementation plan set for this work covers Tasks 001–019.
 
 ## Symbol inventory
 
@@ -207,14 +354,15 @@ installation is an operator responsibility, not a provenance check.
 
 | Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
 |---|---|---|---|---|---|
-| `run_simulation` | Entry point | Generate and publish the recorded pilot | `out_dir = "simulation-output/gp-pilot"`, `config_path = "config/simulation.yaml"` | Invisibly returns output paths and effective and base hashes; prints counts and writes output | `../scripts/generate_simulated_cohorts.R` |
+| `run_simulation` | Entry point | Generate and publish the recorded simulation output | `out_dir = "simulation-output/gp-pilot"`, `config_path = "config/simulation.yaml"` | Invisibly returns output paths and effective and base hashes; validates and prints counts while writing database, CSV, effective JSON, and Parquet output | `../scripts/generate_simulated_cohorts.R` |
 | `read_simulation_config` | Callable helper | Validate population configuration | YAML path, default `config/simulation.yaml` | List containing integer `population_size` or error | `../scripts/generate_simulated_cohorts.R` |
 | `write_effective_simulator_spec` | Callable helper | Produce and hash effective JSON | Base JSON path, population size, output path | Writes JSON; returns SHA-256 string | `../scripts/generate_simulated_cohorts.R` |
-| `parse_simulation_args` | CLI helper | Resolve positional paths | Character vector of zero to two arguments | Named output and configuration paths or error | `../scripts/generate_simulated_cohorts.R` |
-| `build_recorded_cohorts` | Callable helper | Select and validate recorded cohorts | Open DuckDB connection and calendar start and end `Date`s | Invisibly `NULL`; transactionally writes results tables or errors | `../scripts/generate_simulated_cohorts.R` |
-| `summarise_recorded_cohorts` | Callable helper | Summarize arms and pooled cohort | Connection, nonnegative source count, spec hash | Three-row data frame or error | `../scripts/generate_simulated_cohorts.R` |
+| `parse_simulation_args` | CLI helper | Resolve positional paths | Character vector of zero to two arguments | Named output and configuration paths (`simulation-output/gp-pilot` and `config/simulation.yaml` by default) or error | `../scripts/generate_simulated_cohorts.R` |
+| `build_recorded_cohorts` | Callable helper | Select and validate both recorded follow-up cohorts | Open DuckDB connection, calendar start and end `Date`s, `persistence_gap_days = 60L` | Invisibly `NULL`; transactionally writes `results.cohort`/`results.nsaid_follow_up` (365-day ITT) and `results.cohort_on_treatment`/`results.nsaid_on_treatment` (uncapped 60-day-gap on-treatment) with all-prior baseline flags, identical eligible sets across modes, and cross-mode parity, or errors/rolls back | `../scripts/generate_simulated_cohorts.R` |
+| `summarise_recorded_cohorts` | Callable helper | Summarize arms and pooled cohort for both follow-up modes | Connection, nonnegative source count, spec hash | Three-row data frame extending the ITT summary with `n_on_treatment_gi_bleed`, `pct_on_treatment_gi_bleed`, and `median_on_treatment_follow_up_days`; errors when required tables are missing | `../scripts/generate_simulated_cohorts.R` |
 | `stop_with` | Internal helper | Raise an error without its call | Message | Stops execution | `../scripts/generate_simulated_cohorts.R` |
-| `coerce_population_size` | Internal helper | Validate a population count | Numeric value and label | Positive integer or error | `../scripts/generate_simulated_cohorts.R` |
+| `coerce_population_size` | Callable helper | Validate a population count | Numeric value and label | Positive integer or error | `../scripts/generate_simulated_cohorts.R` |
+| `coerce_persistence_gap_days` | Callable helper | Validate the on-treatment persistence gap | `value`, `label = "persistence_gap_days"` | Nonnegative whole-number day gap as integer or error | `../scripts/generate_simulated_cohorts.R` |
 | `.skip_json_whitespace` | Internal helper | Advance past JSON whitespace | Raw bytes and position | Next byte position | `../scripts/generate_simulated_cohorts.R` |
 | `.scan_json_string` | Internal helper | Find the end of a JSON string | Raw bytes, position, label | Next byte position or error | `../scripts/generate_simulated_cohorts.R` |
 | `.scan_json_value` | Internal helper | Traverse a JSON value | Raw bytes, position, label | Next byte position or error | `../scripts/generate_simulated_cohorts.R` |
@@ -225,7 +373,9 @@ installation is an operator responsibility, not a provenance check.
 | `table_exists` | Internal helper | Check a database table | Connection, schema and table names | Logical | `../scripts/generate_simulated_cohorts.R` |
 | `close_connection_safely` | Internal helper | Close an open connection | Connection or `NULL` | Invisibly `NULL`; suppresses disconnect errors | `../scripts/generate_simulated_cohorts.R` |
 | `coerce_spec_date` | Internal helper | Parse a simulator calendar date | Value and field label | `Date` or error | `../scripts/generate_simulated_cohorts.R` |
-| `validate_follow_up_rows` | Internal helper | Check recorded follow-up invariants | Connection and SQL table name | Invisibly `TRUE` or error | `../scripts/generate_simulated_cohorts.R` |
+| `validate_follow_up_rows` | Callable helper | Check 365-day ITT recorded follow-up invariants | Connection and SQL table name | Invisibly `TRUE` or error; validates one row per person, required fields, date ordering, status/date agreement, and event windows | `../scripts/generate_simulated_cohorts.R` |
+| `validate_on_treatment_rows` | Callable helper | Check uncapped on-treatment follow-up invariants | Connection and SQL table name | Invisibly `TRUE` or error; validates required fields, arm/cohort agreement, statuses, era/observation bounds, death ordering, bleed windows, and date/status rules | `../scripts/generate_simulated_cohorts.R` |
+| `create_observation_spells` | Callable helper | Merge overlapping observation periods into spells | Open DuckDB connection | Creates or replaces temporary table `observation_spells`; returns invisibly `NULL` | `../scripts/generate_simulated_cohorts.R` |
 | `.json_whitespace_bytes` | Internal constant | Recognize JSON whitespace | Raw byte vector | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
 | `.json_quote_byte` | Internal constant | Recognize string delimiter | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
 | `.json_backslash_byte` | Internal constant | Recognize string escapes | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
@@ -235,6 +385,100 @@ installation is an operator responsibility, not a provenance check.
 | `.json_close_array_byte` | Internal constant | Recognize array end | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
 | `.json_comma_byte` | Internal constant | Recognize member separators | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
 | `.json_colon_byte` | Internal constant | Recognize key separators | Raw byte | Used by scanner | `../scripts/generate_simulated_cohorts.R` |
+
+### Clinical DAG and baseline covariates
+
+Sourcing either module has no execution side effects. The review script defines
+seven top-level functions and no internal `.`-prefixed helpers; the baseline
+module defines three public entry points plus three internal `.`-prefixed
+helpers (`.dag_abort`, `.validate_dag_cohort_table`,
+`.validate_dag_baseline_inputs`).
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `build_review_causal_graph` | Entry point | Build the 9-node clinical DAG and bind phenotypes | No arguments; requires installed `CausalGraph` and `Capr` | Returns a `CausalGraph` with exposure `NSAID initiation choice`, outcome `GI bleed during follow-up`, saved five-node baseline backdoor set (index `3L`), and demographics plus `Capr` bindings (`yearOfBirth`; `ulcerStarts` `4027663L`; `hypertensionStarts` `320128L`; `cadStarts` `317576L`; `giBleedStarts` `192671L`; exposure and PPI bindings); no database access | `../scripts/review-causal-graph-generation.R` |
+| `run_causal_graph_generation_review` | Entry point | Run graph phenotype generation and write cohort diagnostics | `db_path = "simulation-output/gp-50000-20261217/omopsim.duckdb"`, `out_csv = NULL`, `cdm_schema = "main"`, `results_schema = "results"`, `cohort_table = "cg_review_cohort"`, `expected_persons = 50000L`, `use_temp_copy = TRUE` | Checks dependencies and read-only person count; copies to a temporary DuckDB unless disabled; generates graph phenotypes, writes diagnostics CSV (default beside the database), prints cohort and phenotype diagnostics; invisibly returns list of diagnostics, generation result, phenotype diagnostics, `db_path`, and `out_csv` | `../scripts/review-causal-graph-generation.R` |
+| `summarise_generated_cohorts` | Callable helper | Verify and summarize generated phenotype cohort counts | Open connection, `generation_result` data frame, `results_schema`, `cohort_table` | Returns data frame with `cohort_id`, `node`, `alias`, `binding_type`, `n_distinct_patients`, `n_episodes`; validates expected cohort IDs and episode counts against the cohort table; reads only | `../scripts/review-causal-graph-generation.R` |
+| `parse_review_args` | CLI helper | Parse review CLI paths | `cli_args` character vector of zero to two arguments (`db_path`, `out_csv`) | Returns list with legacy default `db_path` and `NULL` `out_csv` or errors; the current reference commands pass the v2 database path explicitly | `../scripts/review-causal-graph-generation.R` |
+| `check_review_dependencies` | Callable helper | Require installed review packages | `packages` nonempty character vector | Invisibly `TRUE` or actionable missing-package error via `requireNamespace()` | `../scripts/review-causal-graph-generation.R` |
+| `validate_sql_identifier` | Callable helper | Validate a simple SQL identifier | `value` and `arg_name` | Returns `value` when it matches `^[A-Za-z_][A-Za-z0-9_]*$` or errors | `../scripts/review-causal-graph-generation.R` |
+| `stop_with` | Internal helper | Raise an error without its call | `message` | Stops execution | `../scripts/review-causal-graph-generation.R` |
+| `resolve_dag_baseline_covariates` | Entry point | Resolve the saved five-variable baseline covariate map and bindings | `graph` (`CausalGraph`) | Validates study pair, saved backdoor set index `3L` and five supported baseline nodes, demographic/Capr bindings, unique aliases, and embedded JSON SHA-256 hashes; returns list `covariate_map` (five rows; age `1002L`, Capr `1990L`/`2990L`/`3990L`/`4990L`; Capr `start_day = -99999L`, `end_day = -1L`; continuous age, binary Capr) and `capr_bindings` (four rows); no database side effects | `../R/dag_baseline_covariates.R` |
+| `materialize_dag_baseline_events` | Entry point | Stage the four baseline phenotype cohorts in DuckDB | Open DuckDB `connection` and validated `capr_bindings` data frame | Validates inputs and embedded Circe JSON, compiles and generates point-event cohorts into `results.dag_baseline_events`, verifies completeness, expected cohort IDs, non-null rows, and point-event contract; invisibly returns `NULL` or errors; writes to the supplied connection (expected private copy) | `../R/dag_baseline_covariates.R` |
+| `with_dag_baseline_covariates` | Entry point | Run a callback against private baseline-staged database resources | `graph`, `db_path`, callback `run`, `cohort_table = "cohort"` (must be `"cohort"` or `"cohort_on_treatment"`) | Resolves covariates, rejects sibling `.wal` files, copies the database to a private temporary directory, stages baseline events, builds age and cohort-based baseline condition settings, calls `run(baseline)` with `connection_details`, `covariate_settings`, and `covariate_map`, and removes the temporary copy on exit; returns the callback result without modifying the source database | `../R/dag_baseline_covariates.R` |
+
+### Study population and direct Cox models
+
+Sourcing these modules has no execution side effects.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `stage_nsaid_study_inputs` | Entry point | Validate and stage selected follow-up mode inputs for CohortMethod | Open DuckDB `con`, `follow_up_mode = c("on_treatment", "itt_365")` (vector default resolves to `"on_treatment"`) | Validates required tables, columns, types, dates, status parity, observation spells, and cross-table consistency; creates temporary `observation_spells`, schema `dag_study_cdm` with views over allowlisted CDM tables, a staged observation-period table, and `results.dag_gi_bleed_outcome`; fails closed with an actionable message when pre-Stage-1 on-treatment tables are missing; returns the canonical subject data frame snapshot | `../R/nsaid_study_population.R` |
+| `audit_nsaid_study_population` | Entry point | Audit prepared cohorts, ingested CohortMethod data, population, and covariates | `canonical`, live `cohort_method_data` (`CohortMethodData`), `population`, `covariate_map`, `risk_window_start = 1L`, `allow_extra_covariates = FALSE` | Verifies one-to-one subject, arm, treatment, index-date, outcome, risk-window, covariate-map, and planned-covariate parity with landmark exclusion accounting; returns list `arm_summary` (two arms; prepared/ingested/zero-risk/early-bleed/short-follow-up/at-risk/events/prior-GI-bleed counts), `zero_days_at_risk`, and `excluded_before_risk_start` with `exclusion_reason`; reads only | `../R/nsaid_study_population.R` |
+| `with_nsaid_study_population` | Entry point | Build and audit the study population inside a private database callback | `graph`, `db_path`, callback `run`, `follow_up_mode = c("on_treatment", "itt_365")`, `risk_window_start = 1L`, `extra_covariate_settings = NULL` (single `covariateSettings` object or nonempty list) | Uses `with_dag_baseline_covariates()` on a private copy, stages the selected mode, extracts `CohortMethodData` with baseline plus extra proxy settings, creates the study population with the requested risk window, audits it, and calls `run(study)` with the shared study list; closes Andromeda resources on exit and returns the callback result; source database remains untouched | `../R/nsaid_study_population.R` |
+| `resolve_nsaid_cox_covariates` | Entry point | Return planned Cox covariate IDs | `study` list from `with_nsaid_study_population()` | Validates and extracts the analysis design; returns named integer vector of planned covariate IDs (age plus DAG condition terms) in model order; no database writes | `../R/nsaid_outcome_models.R` |
+| `summarize_nsaid_cox_fit` | Entry point | Verify and summarize one fitted unpenalized Cox model | `model` (`OutcomeModel`), `label` (`"Adjusted"` or `"Crude"`), `expected_covariate_ids`, `arm_summary`, `reference = NULL`, `follow_up_mode = "on_treatment"`, `risk_window_start = 1L` | Verifies finite treatment estimate, expected coefficient set, independent Breslow reference parity, positive-definite information, and Breslow profile-likelihood CI cutoffs; returns one-row data frame with model, follow-up metadata, HR, 95% CI, log HR, SE, arm counts, and events, or errors; reads only | `../R/nsaid_outcome_models.R` |
+| `fit_nsaid_outcome_models` | Entry point | Fit crude and five-covariate DAG-adjusted direct Cox models | `study` list from `with_nsaid_study_population()` | Fits unpenalized cause-specific Cox models in `CohortMethod` with independent Breslow reference fits and identifiability/profile-CI checks; returns list `estimates` (two-row data frame), `arm_summary`, `adjusted_model`, and `crude_model`; no database writes | `../R/nsaid_outcome_models.R` |
+
+`R/nsaid_study_population.R` defines 11 internal `.`-prefixed helpers
+(`.nsaid_abort`, `.nsaid_display_value`, `.nsaid_require_columns`,
+`.nsaid_check_integer_key`, `.nsaid_check_character_key`,
+`.nsaid_compare_records`, `.nsaid_validate_follow_up_mode`,
+`.nsaid_follow_up_mode_spec`, `.nsaid_validate_risk_window_start`,
+`.nsaid_normalize_extra_covariate_settings`, `.nsaid_missing_on_treatment_abort`).
+`R/nsaid_outcome_models.R` defines 12 internal `.`-prefixed helpers
+(`.nsaid_outcome_abort`, `.nsaid_outcome_arms`, `.eval_breslow_cox`,
+`.check_positive_definite_info`, `.nsaid_outcome_validate_follow_up_mode`,
+`.nsaid_outcome_validate_risk_window_start`, `.nsaid_outcome_term_name`,
+`.nsaid_outcome_resolve_covariate_map`, `.extract_nsaid_cox_design`,
+`.fit_breslow_cox_reference`, `.verify_nsaid_cox_profile_ci`,
+`.verify_nsaid_cox_fit_against_reference`).
+
+### Propensity-score proxy workflow
+
+Sourcing `R/nsaid_ps_proxies.R` has no execution side effects. The module
+defines 28 internal `.`-prefixed helpers for validation, the NSAID-safe
+covariate builder, balance/cleanup, stratum alignment, independent stratified
+Breslow reference fitting, and optional matching diagnostics.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `create_nsaid_proxy_covariate_settings` | Entry point | Define strictly pre-index observable proxy covariates | No arguments | Returns named list `demographics`, `conditions`, `drugs_util`, `obs_labs` of `FeatureExtraction` covariate settings; all use `useCareSiteId = FALSE` and `endDays = -1L`; `drugs_util` excludes study NSAID ingredients and live descendants through a custom builder that works around `FeatureExtraction` 3.15.0 self-mapping behavior; no database access at creation | `../R/nsaid_ps_proxies.R` |
+| `assert_no_instrument_or_exposure_covariates` | Entry point | Fail closed on forbidden instrument or exposure covariates | Live `cohort_method_data` (`CohortMethodData`) and `forbidden_concept_ids = NULL` | Collects `covariateRef`/`analysisRef` and checks care-site/provider instruments (analysis ID 12, domain/name patterns), study NSAIDs and descendants, index-day/post-index windows, and forbidden concept IDs; invisibly returns `TRUE` or errors; reads only | `../R/nsaid_ps_proxies.R` |
+| `fit_nsaid_ps_proxy_models` | Entry point | Fit proxy propensity scores, balance diagnostics, and PS outcome models | `study`, `number_of_strata = 5L`, `include_matched = TRUE`, `seed = 42L` | Validates study and forbidden covariates, fits cross-validated L1-regularized PS in `CohortMethod`/`Cyclops`, creates strata, computes AUC/equipoise/SMD balance, fits primary 5-stratum stratified Cox and optional 1:4 caliper-matched Cox models (non-fatal explicit diagnostics when balancing/matching is unestimable); returns list `estimates`, `ps`, `stratified_population`, `stratum_assignments`, `balance_stratified`, `stratified_model`, `matched_model`, `matched_diagnostics`, and `ps_diagnostics`; private-copy queries only, no source database writes | `../R/nsaid_ps_proxies.R` |
+
+### Negative controls and empirical calibration
+
+Sourcing `R/nsaid_negative_controls.R` has no execution side effects. The
+module defines 69 internal `.`-prefixed helpers for input validation, aligned
+cohort/outcome extraction, independent reference Cox fits, control-level model
+verification, calibration checks, and collision-safe ephemeral staging-table
+lifecycle.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `discover_negative_control_concepts` | Entry point | Discover embedded synthetic negative-control condition concepts | Open DuckDB `connection`, `min_controls = 5L`, `cdm_schema = "main"` | Queries `concept` for `Condition` concepts whose name starts with `Synthetic control:`, validates count and names, sorts by concept ID, and assigns positive outcome IDs; returns data frame `outcome_id`, `concept_id`, `concept_name`; reads only | `../R/nsaid_negative_controls.R` |
+| `stage_negative_control_outcomes` | Entry point | Stage synthetic-control condition occurrences atomically | Open DuckDB `connection`, validated `nco_concepts`, `results_schema = "results"`, `table_name = "dag_nco_outcomes"`, `cdm_schema = "main"` | Validates schemas, required input columns/types, concepts, and condition rows; creates and populates the point-event outcome table in a transaction with rollback/drop cleanup on failure; invisibly returns the staged row count or errors; writes only to the supplied private connection/table | `../R/nsaid_negative_controls.R` |
+| `run_nsaid_negative_control_calibration` | Entry point | Fit negative-control models and calibrate a primary estimate | `study`, one-row `primary_estimate`, `method = c("ps_stratified", "dag_adjusted")` (vector default resolves to `"ps_stratified"`), `stratum_assignments = NULL`, `stratified_population = NULL`, `min_estimable = 5L` | Validates study, primary estimate, method-specific stratum inputs, and alignment; allocates a collision-safe per-call ephemeral table `dag_nco_outcomes_<hex>`, stages and extracts controls, drops the table on exit, fits `ps_stratified` or `dag_adjusted` control Cox models with explicit skip reasons, and when at least `min_estimable` controls are estimable fits deterministic `EmpiricalCalibration::fitNull()`, `convertNullToErrorModel()`, `calibrateConfidenceInterval()`, and `calibrateP()`; returns list `nco_estimates`, `null`, `error_model`, `calibrated`, and `calibration_diagnostics` (with `INSUFFICIENT_CONTROLS` status when too few controls estimate); source database untouched | `../R/nsaid_negative_controls.R` |
+
+### Analysis CLI
+
+Sourcing `scripts/fit-nsaid-outcome-models.R` defines these functions without
+running the CLI; `main()` only executes when the script is run directly
+(`sys.nframe() == 0L`). The script also defines 44 internal `.`-prefixed
+helpers for loading/verifying the analysis environment, provenance collection,
+non-fatal unestimability classification, pass orchestration, formatting, and
+atomic output writing.
+
+| Symbol | Kind and visibility | Purpose | Inputs and defaults | Returns and side effects | Source file |
+|---|---|---|---|---|---|
+| `parse_fit_outcome_args` | CLI helper | Parse integrated analysis CLI arguments | `args` character vector; optional single positional `db_path` defaulting to `simulation-output/gp-50000-20261217-v2/omopsim.duckdb`, plus `--out-csv`, `--out-nco-csv`, `--out-summary-json` (`--flag path` or `--flag=path`) | Validates readable database and output parent/directory/collision constraints; returns list `db_path`, `out_csv`, `out_nco_csv`, `out_summary_json` or usage error; no writes | `../scripts/fit-nsaid-outcome-models.R` |
+| `run_nsaid_analysis_suite` | Entry point | Run all three verified analysis passes | `db_path`, `analysis_env = NULL`, `number_of_strata = 5L`, `include_matched = TRUE`, `seed = 42L`, `min_estimable = 5L` | Loads/verifies required analysis functions, collects provenance, runs primary on-treatment (days 1+) with both primary calibrations, day-46 landmark sensitivity (days 46+), and 365-day ITT reference (days 1–365) using private temporary database copies; returns list `provenance`, `passes`, `estimates`, `calibrations`, `nco_audit`, and `arm_summary`; source database untouched and temporary artifacts cleaned | `../scripts/fit-nsaid-outcome-models.R` |
+| `build_nsaid_estimates_table` | Callable helper | Build the 14-row model estimates table | `report` list with required pass structure | Returns data frame with pass metadata, model, estimator type, status/reason, HR, 95% CI, log HR/SE, `p_value`, arm counts/events, balance/PS diagnostics, and NCO/null fields; validates structure; no side effects | `../scripts/fit-nsaid-outcome-models.R` |
+| `build_nsaid_nco_audit_table` | Callable helper | Build the 50-row negative-control audit table | `report` list with primary calibrations for both methods | Returns data frame with `calibration_method`, follow-up metadata, outcome/concept identity, status, skip reason/detail, arm counts/events, and control-level log HR/SE/HR/CI for 25 controls per method; validates structure; no side effects | `../scripts/fit-nsaid-outcome-models.R` |
+| `format_nsaid_analysis_report` | Callable helper | Format console report text | `report` list with provenance and all three passes | Returns one character string containing provenance, pass sections, model estimates, diagnostics, and calibration/NCO audit summaries; no side effects | `../scripts/fit-nsaid-outcome-models.R` |
+| `write_nsaid_analysis_outputs` | Callable helper | Atomically write requested CSV/JSON exports | `report`, `out_csv = NULL`, `out_nco_csv = NULL`, `out_summary_json = NULL` | Writes each non-`NULL` output through same-parent temporary file and atomic rename; returns invisibly named character vector of normalized written paths; writes nothing when all paths are `NULL` | `../scripts/fit-nsaid-outcome-models.R` |
+| `main` | CLI entry point | Parse arguments, run suite, print report, and write exports | `args = commandArgs(trailingOnly = TRUE)` | Calls `parse_fit_outcome_args()`, `run_nsaid_analysis_suite()`, `format_nsaid_analysis_report()`, and `write_nsaid_analysis_outputs()`; returns invisibly the report | `../scripts/fit-nsaid-outcome-models.R` |
 
 ### Report and test helpers
 
@@ -274,6 +518,24 @@ helper functions.
 | `write_config` | Test helper | Write a temporary YAML fixture | Character lines | Invisibly returns path; writes to script's temporary file | `../tests/check-simulated-cohorts.R` |
 | `file_sha256` | Test helper | Hash a file's bytes | File path | SHA-256 string | `../tests/check-simulated-cohorts.R` |
 
+### Standalone check scripts
+
+The repository has nine standalone check scripts under `tests/`. Run them from
+the project root with `Rscript`; they use temporary fixtures or scratch
+directories and never read or modify an existing `simulation-output/` dataset.
+
+| Script | Coverage | Database / environment requirements |
+|---|---|---|
+| [`tests/check-causal-graphs.R`](../tests/check-causal-graphs.R) | Frozen spec loading and SHA-256, loaded-package provenance, topology, roles, mechanism paths, compact views, adjustment diagnostics, and hard failures | No database; requires the installed `CausalGraph` package to expose GitHub `DESCRIPTION` provenance metadata matching the pinned revision |
+| [`tests/check-simulated-cohorts.R`](../tests/check-simulated-cohorts.R) | Fixture checks for eligibility, 2024 calendar boundaries, all-prior baseline flags, 60-day on-treatment and 365-day ITT construction, censoring, cross-mode parity, summaries, invalid configuration, and output safety; optional small end-to-end simulation | In-memory/temporary DuckDB and temporary directories; optional `omopsimR` for the end-to-end block; no existing database |
+| [`tests/check-causal-graph-generation.R`](../tests/check-causal-graph-generation.R) | Review CLI argument/dependency validation, 9-node graph and seven `Capr` bindings, cohort-generation diagnostic fixtures, and temporary-database phenotype execution | Temporary/in-memory DuckDB; requires `CausalGraph`, `Capr`, `CirceR`, `CohortGenerator`, `DatabaseConnector`, `DBI`, `duckdb`, and `readr` for graph/binding blocks; no existing database |
+| [`tests/check-dag-baseline-covariates.R`](../tests/check-dag-baseline-covariates.R) | Five-row baseline resolution and `-99999L` through `-1L` lookback, binding and JSON validation, point-event materialization in a private copy, prevalence/arm/table checks, failure cleanup, and source isolation | Temporary DuckDB fixtures; requires `CausalGraph`, `Capr`, `CirceR`, `CohortGenerator`, `DatabaseConnector`, `FeatureExtraction`, `CohortMethod`, `Andromeda`, `DBI`, `duckdb`, `dplyr`, and `openssl`; no existing database |
+| [`tests/check-nsaid-study-population.R`](../tests/check-nsaid-study-population.R) | Both follow-up modes and days 1/46 risk windows, `dag_study_cdm` views, landmark exclusion accounting, prepared/ingested/covariate/outcome parity, older pre-Stage-1 fail-closed behavior, callback/resource cleanup, and source isolation | Temporary DuckDB fixtures and mocked/in-memory CohortMethod objects; requires the project OHDSI/FeatureExtraction/CohortMethod/Andromeda/DuckDB stack; no existing database |
+| [`tests/check-nsaid-outcome-models.R`](../tests/check-nsaid-outcome-models.R) | Five-covariate direct Cox models, independent Breslow reference parity, profile-likelihood CI cutoffs, sparse/separated/identifiability failures, follow-up metadata, and source isolation | Temporary DuckDB fixtures; requires `CohortMethod`, `Cyclops`, `Andromeda`, `DBI`, `duckdb`, and supporting project packages; no existing database |
+| [`tests/check-nsaid-ps-proxies.R`](../tests/check-nsaid-ps-proxies.R) | Proxy settings, care-site/provider and study-NSAID/descendant guards, post-index leakage rejection, L1 PS fit/balance/AUC/equipoise, 5-stratum and 1:4 matched Cox references, non-fatal matching unestimability, and source isolation | Temporary DuckDB fixtures; requires the project OHDSI/FeatureExtraction/CohortMethod/Cyclops/Andromeda/DuckDB stack plus reference-check packages; no existing database |
+| [`tests/check-nsaid-negative-controls.R`](../tests/check-nsaid-negative-controls.R) | `Synthetic control:*` discovery and staging, collision-safe ephemeral table cleanup, subject/stratum alignment across methods, invalid/sparse control skip reasons, minimum-estimable behavior, `EmpiricalCalibration` parity, and source isolation | Temporary DuckDB fixtures; requires the project OHDSI stack including `EmpiricalCalibration` plus supporting project packages; no existing database |
+| [`tests/check-fit-nsaid-outcome-models.R`](../tests/check-fit-nsaid-outcome-models.R) | Integrated three-pass CLI output/table/JSON parity, optional exports, unestimable and matched diagnostics, insufficient controls, older pre-Stage-1 database rejection, positional-only zero-file behavior, temp cleanup, immutability, and scratch hygiene | Temporary DuckDB fixtures and scratch directories; requires the full Stage 7 analysis R stack; no existing database |
+
 ## Examples
 
 | Capability / entry point | Example |
@@ -285,7 +547,9 @@ helper functions.
 | Validation failure and test fixtures | [Validation and maintainer checks](#validation-and-maintainer-checks) |
 | Simplified clinical DAG, baseline adjustment check, and measurement sketch | [Render the reports](#render-the-reports) |
 | Simulation configuration and effective JSON | [Configure a simulation](#configure-a-simulation) |
+| Clinical DAG baseline resolution and proxy settings: `build_review_causal_graph`, `resolve_dag_baseline_covariates`, `create_nsaid_proxy_covariate_settings` | [Clinical DAG baseline map and proxy settings](#clinical-dag-baseline-map-and-proxy-settings) |
 | Recorded cohort generation, `run_simulation`, `build_recorded_cohorts`, `summarise_recorded_cohorts` | [Simulation and cohort checks](#simulation-and-cohort-checks) |
+| Verified 50,000-person reference analysis, nine-script check suite, and documentation renders | [Reference 50,000-person analysis](#reference-50000-person-analysis) |
 
 The chunks use the restored project library and run without a CDM. When Quarto
 renders this file, setup configures the project root for subsequent chunks.
@@ -485,13 +749,67 @@ unlink(
 )
 ```
 
+### Clinical DAG baseline map and proxy settings
+
+This example sources the Stage 2 graph and baseline modules and the Stage 5
+proxy settings into a fresh environment, builds the 9-node clinical DAG,
+resolves its five-row baseline covariate map, and verifies the strictly
+pre-index proxy settings without accessing a database or `omopsimR`.
+
+```{r}
+#| label: clinical-dag-baseline-map-and-proxy-settings
+#| dev: ragg_png
+workflow <- new.env(
+  parent = globalenv()
+)
+for (script_path in c(
+  "scripts/review-causal-graph-generation.R",
+  "R/dag_baseline_covariates.R",
+  "R/nsaid_ps_proxies.R"
+)) {
+  source(
+    file = script_path,
+    local = workflow
+  )
+}
+clinical_dag <- workflow$build_review_causal_graph()
+baseline_spec <- workflow$resolve_dag_baseline_covariates(
+  graph = clinical_dag
+)
+proxy_settings <- workflow$create_nsaid_proxy_covariate_settings()
+stopifnot(
+  inherits(x = clinical_dag, what = "CausalGraph"),
+  nrow(x = baseline_spec$covariate_map) == 5L,
+  identical(
+    x = baseline_spec$covariate_map$covariate_id,
+    y = c(1002L, 1990L, 2990L, 3990L, 4990L)
+  ),
+  identical(
+    x = baseline_spec$covariate_map$start_day,
+    y = c(NA_integer_, rep(x = -99999L, times = 4L))
+  ),
+  identical(
+    x = baseline_spec$covariate_map$end_day,
+    y = c(NA_integer_, rep(x = -1L, times = 4L))
+  ),
+  identical(
+    x = names(proxy_settings),
+    y = c("demographics", "conditions", "drugs_util", "obs_labs")
+  )
+)
+baseline_spec$covariate_map
+names(proxy_settings)
+```
+
 ### Simulation and cohort checks
 
 From the project root, run the fixture checks. They exercise eligibility,
-follow-up, summary, invalid configuration, and output safety. If `omopsimR`
-is installed, they also generate a 12-person dataset in a temporary directory.
-The full generation command requires the pinned native simulator and a fresh
-output path; it is intentionally not run during the overview render.
+2024 calendar boundaries, all-prior baseline flags, both 365-day ITT and
+60-day-gap on-treatment follow-up, censoring, cross-mode parity, summaries,
+invalid configuration, and output safety. If `omopsimR` is installed, they also
+generate a 12-person dataset in a temporary directory. The full generation
+command requires the pinned native simulator and a fresh output path; it is
+intentionally not run during the overview render.
 
 ```sh
 Rscript tests/check-simulated-cohorts.R
@@ -504,27 +822,148 @@ for the installation, alternate YAML configuration, and output layout.
 ### Reference 50,000-person analysis
 
 The 50,000-person reference analysis reported in
-[`abstract.qmd`](../abstract.qmd) uses `config/simulation-50k.yaml`; the
-committed `config/simulation.yaml` defaults to a 10,000-person pilot in
+[`abstract.qmd`](../abstract.qmd) uses `config/simulation-50k.yaml` and
+`simulation-output/gp-50000-20261217-v2`. The committed
+`config/simulation.yaml` defaults to a 10,000-person pilot in
 `simulation-output/gp-pilot`, and `report.qmd` and `causal-graphs.qmd` remain
 the historical phenotype and graph-diagnostic reports. From the project root,
-generate the gitignored reference database and fit the models with:
+generate the gitignored reference database and run the integrated three-pass
+analysis with optional atomic exports:
 
 ```sh
 Rscript scripts/generate_simulated_cohorts.R \
-  simulation-output/gp-50000-20261217 config/simulation-50k.yaml
+  simulation-output/gp-50000-20261217-v2 config/simulation-50k.yaml
 Rscript scripts/fit-nsaid-outcome-models.R \
-  simulation-output/gp-50000-20261217/omopsim.duckdb
+  simulation-output/gp-50000-20261217-v2/omopsim.duckdb \
+  --out-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_estimates.csv \
+  --out-nco-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_nco_audit.csv \
+  --out-summary-json simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_summary.json
 ```
 
-Generation requires a fresh output path and the pinned `omopsimR` installation
-documented in the README; the fit uses a temporary copy of the database without
-modifying the source file. Run the outcome-model regression check with
-`Rscript tests/check-nsaid-outcome-models.R`. This block is shown without
-execution, so the overview renders without `omopsimR` or the database.
+The CLI runs the primary on-treatment pass (days 1+, 60-day refill persistence
+gap, uncapped at 365 days) with both primary calibrations, the day-46 landmark
+sensitivity (days 46+), and the 365-day ITT reference (days 1–365). With no
+output flags, positional-only invocation prints the report and writes zero
+files. The fit always uses private temporary database copies and leaves the
+source DuckDB unchanged; older pre-Stage-1 databases lacking
+`results.cohort_on_treatment` fail closed with an actionable error. Generation
+requires a fresh output path and the pinned `omopsimR` installation documented
+in the README.
+
+The verified `simulation-output/gp-50000-20261217-v2` run uses
+`config/simulation-50k.yaml` (`population_size: 50000`), seed `42`, frozen base
+spec [`graph/omopsim-spec.json`](../graph/omopsim-spec.json) SHA-256
+`7caf5b2d7a17fdaa9e832d8ca2f8615b62582f27003c558e67ff20da371a7300`,
+effective spec SHA-256
+`bb3f08a7e785854a39b41f76050fb72afa9449d89d38b96357f62cf6add6b945`
+(`dgp_version = 3`, `cdm_version = "5.4"`), and verified immutable DuckDB
+SHA-256
+`83c485e87037ec8e73ceb59a3d6ab79b140745768f39817c2d5fa7cedb659e74`.
+The retained analysis provenance records `git_head`
+`aa62543299511d0a2f421ce8aaa4638a4274efe4` with `git_dirty = true`,
+captured before the later Stage 7 commit `a1862ba`; the recorded CLI script
+SHA-256 matches the committed `scripts/fit-nsaid-outcome-models.R`
+(`77e2d6408290e1bd8d5714a590c0ac9e377377cd4f37bb133511e761d2e8f8f3`). The run
+was therefore not executed from a clean `a1862ba` checkout.
+
+The verified run includes `6,106` eligible initiators (`3,094` celecoxib;
+`3,012` pooled diclofenac, naproxen, and ibuprofen), `6,103` primary at risk,
+`74` primary on-treatment recorded GI bleeds (`39 / 3,092` vs `35 / 3,011`;
+median follow-up `337` days), and `44` 365-day ITT recorded GI bleeds
+(`27 / 3,092` vs `17 / 3,011`; median follow-up `365` days). The day-46
+landmark excludes `3` zero-risk initiators, `7` recorded bleeds on days 1–45,
+and `353` subjects with follow-up shorter than 46 days, leaving `5,743` at risk
+(`2,902 / 2,841`) and `67` bleeds (`34 / 33`). Key estimates (hazard ratio and
+95% CI) are shown below. Uncalibrated direct and PS-model rows use 95%
+profile-likelihood CIs; the two calibrated rows use empirically calibrated 95%
+CIs.
+
+| Analysis | Model | Events (Cel / Comp) | At-risk (Cel / Comp) | HR (95% CI) | Notes |
+|---|---|---:|---:|---|---|
+| Primary on-treatment (days 1+) | Crude | 39 / 35 | 3,092 / 3,011 | 1.17 (0.74–1.86) | Treatment-only Cox |
+| Primary on-treatment (days 1+) | DAG-adjusted | 39 / 35 | 3,092 / 3,011 | 0.88 (0.54–1.42) | Five saved baseline covariates |
+| Primary on-treatment (days 1+) | PS-stratified | 39 / 35 | 3,092 / 3,011 | 0.91 (0.56–1.47) | 111 proxies (30 nonzero); AUC 0.64; equipoise 93.2%; max \|SMD\| 0.42 to 0.05 |
+| Primary on-treatment (days 1+) | PS-matched (1:4) | 31 / 35 | 2,442 / 3,010 | 1.18 (0.56–2.48) | Caliper 0.2 std logit; max \|SMD\| 0.07 |
+| Primary on-treatment (days 1+) | PS-stratified (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.90 (0.52–1.58) | Empirically calibrated 95% CI; 25/25 NCOs; null mean 0.0049, SD 0.1460; `p = 0.72` |
+| Primary on-treatment (days 1+) | DAG-adjusted (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.92 (0.52–1.64) | Empirically calibrated 95% CI; 14/25 NCOs (11 skipped `zero_events_in_covariate_level`); null mean -0.0473, SD 0.1625; `p = 0.78` |
+| Day-46 landmark (days 46+) | Crude | 34 / 33 | 2,902 / 2,841 | 1.09 (0.68–1.77) | Excludes 7 early bleeds and 353 short-FU subjects |
+| Day-46 landmark (days 46+) | DAG-adjusted | 34 / 33 | 2,902 / 2,841 | 0.85 (0.51–1.41) | Five saved baseline covariates |
+| Day-46 landmark (days 46+) | PS-stratified | 34 / 33 | 2,902 / 2,841 | 0.86 (0.52–1.42) | AUC 0.64; equipoise 93.6%; max \|SMD\| 0.05 |
+| Day-46 landmark (days 46+) | PS-matched (1:4) | 21 / 33 | 2,313 / 2,840 | 0.73 (0.29–1.78) | Max \|SMD\| 0.06 |
+| 365-day ITT (days 1–365) | Crude | 27 / 17 | 3,092 / 3,011 | 1.56 (0.86–2.92) | Treatment-only Cox |
+| 365-day ITT (days 1–365) | DAG-adjusted | 27 / 17 | 3,092 / 3,011 | 1.08 (0.58–2.08) | Five saved baseline covariates |
+| 365-day ITT (days 1–365) | PS-stratified | 27 / 17 | 3,092 / 3,011 | 1.14 (0.61–2.17) | AUC 0.64; equipoise 93.2%; max \|SMD\| 0.05 |
+| 365-day ITT (days 1–365) | PS-matched (1:4) | 18 / 17 | 2,442 / 3,010 | 1.20 (0.60–2.42) | Max \|SMD\| 0.07 |
+
+These estimates describe first recorded GI bleeding in the synthetic database,
+not clinically validated endpoints or proved causal effects. The observable
+OMOP proxies are imperfect measurements of baseline confounders and cannot
+directly observe `u_unobs` or `u_unobs_3`; covariate balance does not prove
+absence of unmeasured confounding. Negative-control empirical calibration
+reflects residual systematic error captured by the 25 selected synthetic
+controls under `EmpiricalCalibration` assumptions and widens intervals here,
+but it neither directly measures the contribution of either individual
+unmeasured confounder nor proves causal identification. Eleven of 25 controls
+were skipped in the DAG-adjusted primary calibration because of
+`zero_events_in_covariate_level` in rare binary baseline covariates.
+
+Run all nine standalone checks from the project root:
+
+```sh
+Rscript tests/check-causal-graphs.R
+Rscript tests/check-simulated-cohorts.R
+Rscript tests/check-causal-graph-generation.R
+Rscript tests/check-dag-baseline-covariates.R
+Rscript tests/check-nsaid-study-population.R
+Rscript tests/check-nsaid-outcome-models.R
+Rscript tests/check-nsaid-ps-proxies.R
+Rscript tests/check-nsaid-negative-controls.R
+Rscript tests/check-fit-nsaid-outcome-models.R
+```
+
+`tests/check-causal-graphs.R` verifies GitHub `DESCRIPTION` provenance
+metadata of the installed `CausalGraph` package (pinned in `renv.lock` at
+`a478b92e06af0ebaca03e4f1c4754281b8fb54a4`). Render the documentation with:
+
+```sh
+quarto render abstract.qmd --to html --execute --no-cache
+quarto render abstract.qmd --to typst --execute --no-cache
+quarto render .project/overview.qmd --to html --execute --no-cache
+```
+
+These commands are shown without execution. Document renders execute
+database-free examples and do not require the gitignored database or
+`omopsimR`; the generation and reference analysis commands above are not run
+during the overview render.
 
 ## What changed and why
 
+- **2026-12-21:** Synchronized project documentation and final verification for
+  Stage 8: recorded the verified Stage 7 results for
+  `simulation-output/gp-50000-20261217-v2`, distinguished uncapped primary
+  on-treatment follow-up from the 365-day ITT reference and day-46 landmark
+  sensitivity, and documented the limitations of recorded proxies and
+  negative-control empirical calibration.
+- **2026-12-20:** Completed Stages 4–7: generalized five-covariate unpenalized
+  Breslow Cox verification (`R/nsaid_outcome_models.R`), added the
+  Z-bias-guarded observable proxy propensity-score workflow
+  (`R/nsaid_ps_proxies.R`), added collision-safe negative-control empirical
+  calibration (`R/nsaid_negative_controls.R`), and integrated the three-pass
+  CLI (`scripts/fit-nsaid-outcome-models.R`) with the verified regenerated
+  50,000-person reference run in `simulation-output/gp-50000-20261217-v2`
+  (seed 42; effective spec SHA-256
+  `bb3f08a7e785854a39b41f76050fb72afa9449d89d38b96357f62cf6add6b945`).
+- **2026-12-20:** Completed Stages 1–3: added uncapped 60-day-gap
+  on-treatment cohorts alongside the 365-day ITT reference, retained eligible
+  2024 initiators, and widened baseline history flags to all strictly
+  pre-index records (`scripts/generate_simulated_cohorts.R`); expanded the
+  clinical DAG to nine nodes with outcome `"GI bleed during follow-up"` and a
+  saved five-variable baseline backdoor set
+  (`scripts/review-causal-graph-generation.R`); generalized baseline
+  resolution to age plus recorded prior ulcer, hypertension, CAD, and GI
+  bleeding with `FeatureExtraction` lookback `-99999L` through `-1L` and a
+  private DuckDB copy (`R/dag_baseline_covariates.R`); and added multi-mode,
+  day-46 landmark study-population integration (`R/nsaid_study_population.R`).
 - **2026-12-19:** Connected the saved DAG baseline adjustment set to the
   unpenalized adjusted and crude Cox workflow, hardened Cox fit validation for
   risk-set identifiability, finite MLEs, and Breslow profile-likelihood CI
