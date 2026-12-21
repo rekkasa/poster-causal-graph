@@ -173,24 +173,282 @@ persisted, shifting every estimate upward: crude HR 1.56 (0.86–2.92),
 DAG-adjusted HR 1.08 (0.58–2.08), `PS-stratified` HR 1.14 (0.61–2.17), and
 `PS-matched` HR 1.20 (0.60–2.42).
 
-| Analysis | Model | Events (Cel / Comp) | At-risk (Cel / Comp) | HR (95% CI) | Notes |
-|---|---|---|---|---|---|
-| Primary | Crude | 39 / 35 | 3,092 / 3,011 | 1.17 (0.74–1.86) | Treatment-only |
-| Primary | DAG-adjusted | 39 / 35 | 3,092 / 3,011 | 0.88 (0.54–1.42) | 5 covariates |
-| Primary | PS-stratified | 39 / 35 | 3,092 / 3,011 | 0.91 (0.56–1.47) | AUC 0.64; max SMD 0.42->0.05 |
-| Primary | PS-matched (1:4) | 31 / 35 | 2,442 / 3,010 | 1.18 (0.56–2.48) | max \|SMD\| 0.07 |
-| Primary | PS-stratified (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.90 (0.52–1.58) | 25/25 NCOs; null 0.00 (SD 0.15) |
-| Primary | DAG-adjusted (calibrated) | 39 / 35 | 3,092 / 3,011 | 0.92 (0.52–1.64) | 14/25 NCOs (11 skipped); null -0.05 (SD 0.16) |
-| Day-46 | Crude | 34 / 33 | 2,902 / 2,841 | 1.09 (0.68–1.77) | Excludes 7 bleeds, 353 short FU |
-| Day-46 | DAG-adjusted | 34 / 33 | 2,902 / 2,841 | 0.85 (0.51–1.41) | 5 covariates |
-| Day-46 | PS-stratified | 34 / 33 | 2,902 / 2,841 | 0.86 (0.52–1.42) | AUC 0.64; max SMD 0.42->0.05 |
-| Day-46 | PS-matched (1:4) | 21 / 33 | 2,313 / 2,840 | 0.73 (0.29–1.78) | max \|SMD\| 0.06 |
-| 365-day ITT | Crude | 27 / 17 | 3,092 / 3,011 | 1.56 (0.86–2.92) | Treatment-only |
-| 365-day ITT | DAG-adjusted | 27 / 17 | 3,092 / 3,011 | 1.08 (0.58–2.08) | 5 covariates |
-| 365-day ITT | PS-stratified | 27 / 17 | 3,092 / 3,011 | 1.14 (0.61–2.17) | AUC 0.64; max SMD 0.42->0.05 |
-| 365-day ITT | PS-matched (1:4) | 18 / 17 | 2,442 / 3,010 | 1.20 (0.60–2.42) | max \|SMD\| 0.07 |
+```{r}
+#| label: run-nsaid-workflow
+#| include: false
+#| dev: ragg_png
+run_silently <- function(expr) {
+  log_path <- tempfile(
+    pattern = "nsaid-workflow-"
+  )
+  log_con <- file(
+    description = log_path,
+    open = "wt"
+  )
+  sink(
+    file = log_con,
+    type = "output"
+  )
+  sink(
+    file = log_con,
+    type = "message"
+  )
+  on.exit(
+    expr = {
+      sink(
+        type = "message"
+      )
+      sink(
+        type = "output"
+      )
+      close(
+        con = log_con
+      )
+      unlink(
+        x = log_path
+      )
+    },
+    add = TRUE
+  )
+  suppressMessages(
+    expr = suppressWarnings(
+      expr = force(
+        x = expr
+      )
+    )
+  )
+}
 
-: Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations against the simulator's true conditional HR of 0.705 (log HR = -0.35, protective for celecoxib vs. pooled non-selective NSAIDs). Confounding by indication pushes crude HRs above 1.0; 5-variable DAG adjustment and 111-proxy PS stratification move on-treatment estimates toward 0.705 (0.85–0.92), while unmeasured confounding (`u_unobs`, `u_unobs_3`), treatment discontinuation in 365-day ITT, and small event counts keep estimates attenuated and imprecise. {#tbl-nsaid-results tbl-colwidths="[14,18,11,16,19,22]"}
+fmt_num <- function(x) {
+  scales::number(
+    x = x,
+    accuracy = 0.01
+  )
+}
+
+fmt_int <- function(x) {
+  scales::comma(
+    x = x,
+    accuracy = 1
+  )
+}
+
+format_nsaid_summary_table <- function(
+    estimates,
+    day46_bleeds = NA_integer_,
+    day46_short_fu = NA_integer_) {
+  analysis_map <- tibble::tibble(
+    analysis = c(
+      "primary_on_treatment",
+      "day46_sensitivity",
+      "itt_365_reference"
+    ),
+    analysis_label = c(
+      "Primary",
+      "Day-46",
+      "365-day ITT"
+    ),
+    analysis_order = c(1L, 2L, 3L)
+  )
+  model_map <- tibble::tibble(
+    model = c(
+      "Crude",
+      "Adjusted",
+      "PS-stratified",
+      "PS-matched",
+      "PS-stratified (calibrated)",
+      "Adjusted (calibrated)"
+    ),
+    model_label = c(
+      "Crude",
+      "DAG-adjusted",
+      "PS-stratified",
+      "PS-matched (1:4)",
+      "PS-stratified (calibrated)",
+      "DAG-adjusted (calibrated)"
+    ),
+    model_order = c(1L, 2L, 3L, 4L, 5L, 6L)
+  )
+  day46_crude_note <- if (
+    !is.na(x = day46_bleeds) && !is.na(x = day46_short_fu)
+  ) {
+    as.character(
+      x = glue::glue(
+        "Excludes {fmt_int(day46_bleeds)} bleeds, ",
+        "{fmt_int(day46_short_fu)} short FU"
+      )
+    )
+  } else {
+    "Days 46+ landmark"
+  }
+
+  tibble::as_tibble(
+    x = estimates
+  ) |>
+    dplyr::left_join(
+      y = analysis_map,
+      by = "analysis"
+    ) |>
+    dplyr::left_join(
+      y = model_map,
+      by = "model"
+    ) |>
+    dplyr::arrange(
+      analysis_order,
+      model_order
+    ) |>
+    dplyr::mutate(
+      events = as.character(
+        x = glue::glue(
+          "{fmt_int(celecoxib_events)} / {fmt_int(comparator_events)}",
+          .na = "NA"
+        )
+      ),
+      at_risk = as.character(
+        x = glue::glue(
+          "{fmt_int(celecoxib_n)} / {fmt_int(comparator_n)}",
+          .na = "NA"
+        )
+      ),
+      hr_ci = dplyr::if_else(
+        condition = status == "OK" &
+          !is.na(x = hazard_ratio) &
+          !is.na(x = ci_95_lower) &
+          !is.na(x = ci_95_upper),
+        true = as.character(
+          x = glue::glue(
+            "{fmt_num(hazard_ratio)} ",
+            "({fmt_num(ci_95_lower)}\u2013{fmt_num(ci_95_upper)})",
+            .na = "NA"
+          )
+        ),
+        false = as.character(
+          x = status
+        )
+      ),
+      notes = dplyr::case_when(
+        status != "OK" ~ dplyr::coalesce(
+          as.character(
+            x = status_reason
+          ),
+          as.character(
+            x = status
+          )
+        ),
+        analysis == "day46_sensitivity" & model == "Crude" ~ day46_crude_note,
+        model == "Crude" ~ "Treatment-only",
+        model == "Adjusted" ~ "5 covariates",
+        model == "PS-stratified" ~ as.character(
+          x = glue::glue(
+            "AUC {fmt_num(ps_auc)}; max SMD ",
+            "{fmt_num(max_abs_smd_before)}->{fmt_num(max_abs_smd_after)}",
+            .na = "NA"
+          )
+        ),
+        model == "PS-matched" ~ as.character(
+          x = glue::glue(
+            "max |SMD| {fmt_num(max_abs_smd_after)}",
+            .na = "NA"
+          )
+        ),
+        estimator_type == "calibrated" & n_nco_skipped > 0L ~ as.character(
+          x = glue::glue(
+            "{n_nco_estimable}/{n_nco_total} NCOs ",
+            "({n_nco_skipped} skipped); ",
+            "null {fmt_num(null_mean)} (SD {fmt_num(null_sd)})",
+            .na = "NA"
+          )
+        ),
+        estimator_type == "calibrated" ~ as.character(
+          x = glue::glue(
+            "{n_nco_estimable}/{n_nco_total} NCOs; ",
+            "null {fmt_num(null_mean)} (SD {fmt_num(null_sd)})",
+            .na = "NA"
+          )
+        ),
+        TRUE ~ ""
+      )
+    ) |>
+    dplyr::select(
+      Analysis = analysis_label,
+      Model = model_label,
+      `Events (Cel / Comp)` = events,
+      `At-risk (Cel / Comp)` = at_risk,
+      `HR (95% CI)` = hr_ci,
+      Notes = notes
+    )
+}
+
+db_path <- file.path(
+  params$db_dir,
+  "omopsim.duckdb"
+)
+estimates_csv_path <- file.path(
+  params$db_dir,
+  "nsaid_outcome_models_estimates.csv"
+)
+
+nsaid_summary_table <- NULL
+if (file.exists(db_path)) {
+  cli_env <- new.env(
+    parent = globalenv()
+  )
+  source(
+    file = "scripts/fit-nsaid-outcome-models.R",
+    local = cli_env
+  )
+  nsaid_report <- run_silently(
+    expr = cli_env$run_nsaid_analysis_suite(
+      db_path = db_path
+    )
+  )
+  day46_arm <- nsaid_report$passes$day46_sensitivity$arm_summary
+  nsaid_summary_table <- format_nsaid_summary_table(
+    estimates = nsaid_report$estimates,
+    day46_bleeds = sum(
+      day46_arm$n_excluded_early_bleed,
+      na.rm = TRUE
+    ),
+    day46_short_fu = sum(
+      day46_arm$n_excluded_short_follow_up,
+      na.rm = TRUE
+    )
+  )
+} else if (file.exists(estimates_csv_path)) {
+  nsaid_estimates <- readr::read_csv(
+    file = estimates_csv_path,
+    show_col_types = FALSE
+  )
+  nsaid_summary_table <- format_nsaid_summary_table(
+    estimates = nsaid_estimates
+  )
+}
+```
+
+```{r}
+#| label: tbl-nsaid-results
+#| echo: false
+#| dev: ragg_png
+#| tbl-cap: "Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations against the simulator's true conditional HR of 0.705 (log HR = -0.35, protective for celecoxib vs. pooled non-selective NSAIDs). Confounding by indication pushes crude HRs above 1.0; 5-variable DAG adjustment and 111-proxy PS stratification move on-treatment estimates toward 0.705 (0.85–0.92), while unmeasured confounding (`u_unobs`, `u_unobs_3`), treatment discontinuation in 365-day ITT, and small event counts keep estimates attenuated and imprecise."
+#| tbl-colwidths: [14, 18, 11, 16, 19, 22]
+if (!is.null(x = nsaid_summary_table)) {
+  knitr::kable(
+    x = nsaid_summary_table,
+    format = "pipe",
+    align = c("l", "l", "c", "c", "c", "l")
+  )
+} else {
+  knitr::asis_output(
+    x = stringr::str_c(
+      "*Combined results table omitted because neither ",
+      "`omopsim.duckdb` nor `nsaid_outcome_models_estimates.csv` ",
+      "was found in `",
+      params$db_dir,
+      "`.*"
+    )
+  )
+}
+```
 
 Across all on-treatment passes, adjusted point estimates stopped around
 0.85–0.92 rather than reaching the true HR of 0.705, with wide 95% CIs spanning
@@ -480,70 +738,22 @@ and negative-control empirical calibration is implemented in
 #| label: cohortmethod-workflow
 #| eval: false
 #| dev: ragg_png
-for (path in c(
-  "scripts/generate_simulated_cohorts.R",
-  "scripts/review-causal-graph-generation.R",
-  "R/dag_baseline_covariates.R",
-  "R/nsaid_study_population.R",
-  "R/nsaid_outcome_models.R",
-  "R/nsaid_ps_proxies.R",
-  "R/nsaid_negative_controls.R"
-)) {
-  source(path)
-}
-
-analysis_graph <- build_review_causal_graph()
-baseline <- resolve_dag_baseline_covariates(graph = analysis_graph)
-baseline$covariate_map[, c(
-  "node", "alias", "covariate_id", "start_day", "end_day"
-)]
-
-result <- with_nsaid_study_population(
-  graph = analysis_graph,
-  db_path = file.path(params$db_dir, "omopsim.duckdb"),
-  follow_up_mode = "on_treatment",
-  extra_covariate_settings = create_nsaid_proxy_covariate_settings(),
-  run = function(study) {
-    direct <- fit_nsaid_outcome_models(study)
-    ps_result <- fit_nsaid_ps_proxy_models(
-      study,
-      number_of_strata = 5L,
-      include_matched = TRUE,
-      seed = 42L
-    )
-    ps_primary <- ps_result$estimates[
-      ps_result$estimates$model == "PS-stratified",
-      ,
-      drop = FALSE
-    ]
-    dag_primary <- direct$estimates[
-      direct$estimates$model == "Adjusted",
-      ,
-      drop = FALSE
-    ]
-    list(
-      direct = direct$estimates,
-      ps = ps_result$estimates,
-      ps_calibration = run_nsaid_negative_control_calibration(
-        study = study,
-        primary_estimate = ps_primary,
-        method = "ps_stratified",
-        stratum_assignments = ps_result$stratum_assignments,
-        min_estimable = 5L
-      ),
-      dag_calibration = run_nsaid_negative_control_calibration(
-        study = study,
-        primary_estimate = dag_primary,
-        method = "dag_adjusted",
-        min_estimable = 5L
-      )
-    )
-  }
+source(
+  file = "scripts/fit-nsaid-outcome-models.R"
 )
-result$direct
-result$ps
-result$ps_calibration$calibrated
-result$dag_calibration$calibrated
+
+report <- run_nsaid_analysis_suite(
+  db_path = file.path(
+    params$db_dir,
+    "omopsim.duckdb"
+  ),
+  number_of_strata = 5L,
+  include_matched = TRUE,
+  seed = 42L,
+  min_estimable = 5L
+)
+
+report$estimates
 ```
 
 The reported results come from `gp-50000-20261217-v2`, the 50,000-person
@@ -564,13 +774,18 @@ Rscript scripts/fit-nsaid-outcome-models.R \
 ```
 
 Generating the database requires the pinned `omopsimR` installation documented
-in `README.md`. The analysis CLI runs the primary on-treatment pass with both
-calibrations, the day-46 landmark sensitivity, and the 365-day ITT reference;
-the export flags write the estimates, negative-control audit, and summary JSON.
-Fitting reads a temporary copy of the database without modifying the source
-file. Override the directory parameter with
-`quarto render abstract.qmd -P db_dir:path/to/run`. Rendering shows the example
-without executing it.
+in `README.md`. The analysis suite runs the primary on-treatment pass with both
+calibrations, the day-46 landmark sensitivity, and the 365-day ITT reference,
+assembling all estimates into a single table; the CLI export flags write the
+estimates, negative-control audit, and summary JSON. Fitting reads a temporary
+copy of the database without modifying the source file. When
+`file.path(params$db_dir, "omopsim.duckdb")` is present, rendering
+`abstract.qmd` runs `run_nsaid_analysis_suite()` silently to populate
+@tbl-nsaid-results without printing intermediate console logs; if only
+`nsaid_outcome_models_estimates.csv` is present it reads the saved estimates,
+and if neither file exists it omits the table cleanly. Override the directory
+parameter with `quarto render abstract.qmd -P db_dir:path/to/run`. The code
+block above is shown for illustration without re-running it.
 
 [CausalGraph]: https://github.com/rekkasa/CausalGraph
 [Capr]: https://ohdsi.github.io/Capr/
