@@ -17,6 +17,8 @@ format:
 execute:
   warning: false
   message: false
+params:
+  db_dir: "simulation-output/gp-50000-20261217-v2"
 ---
 
 ## Background
@@ -459,7 +461,7 @@ baseline$covariate_map[, c(
 
 result <- with_nsaid_study_population(
   graph = analysis_graph,
-  db_path = "simulation-output/gp-50000-20261217-v2/omopsim.duckdb",
+  db_path = file.path(params$db_dir, "omopsim.duckdb"),
   follow_up_mode = "on_treatment",
   extra_covariate_settings = create_nsaid_proxy_covariate_settings(),
   run = function(study) {
@@ -527,7 +529,9 @@ in `README.md`. The analysis CLI runs the primary on-treatment pass with both
 calibrations, the day-46 landmark sensitivity, and the 365-day ITT reference;
 the export flags write the estimates, negative-control audit, and summary JSON.
 Fitting reads a temporary copy of the database without modifying the source
-file. Rendering shows the example without executing it.
+file. Override the directory parameter with
+`quarto render abstract.qmd -P db_dir:path/to/run`. Rendering shows the example
+without executing it.
 
 [CausalGraph]: https://github.com/rekkasa/CausalGraph
 [Capr]: https://ohdsi.github.io/Capr/
