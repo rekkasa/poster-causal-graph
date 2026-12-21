@@ -208,14 +208,18 @@ are observed.
 #| dev: ragg_png
 graph <- CausalGraph::emptyCausalGraph(
   name = "NSAID safety example"
-) |>
-  CausalGraph::addNode(
-    name = c(
-      "Age", "Prior ulcer", "Prior hypertension", "Prior CAD",
-      "Prior GI bleed", "NSAID initiation choice", "Active NSAID",
-      "Active PPI", "GI bleed during follow-up"
-    )
-  ) |>
+)
+for (node_name in c(
+  "Age", "Prior ulcer", "Prior hypertension", "Prior CAD",
+  "Prior GI bleed", "NSAID initiation choice", "Active NSAID",
+  "Active PPI", "GI bleed during follow-up"
+)) {
+  graph <- CausalGraph::addNode(
+    causalGraph = graph,
+    name = node_name
+  )
+}
+graph <- graph |>
   CausalGraph::addCausal(
     cause = "Age",
     effect = c(
