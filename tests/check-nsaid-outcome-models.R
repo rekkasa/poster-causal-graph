@@ -57,37 +57,57 @@ format_cli_count <- function(value) {
   format(value, big.mark = ",", scientific = FALSE, trim = TRUE)
 }
 
-parse_cli_model_rows <- function(cli_stdout) {
-  lines <- strsplit(cli_stdout, "\n", fixed = TRUE)[[1L]]
+parse_cli_model_rows <- function(
+    cli_stdout,
+    section_pattern = "^=== Primary analysis: On-treatment follow-up") {
+  lines <- trimws(strsplit(cli_stdout, "\n", fixed = TRUE)[[1L]])
   rows <- list()
-  for (line in lines) {
-    trimmed <- trimws(line)
-    if (!grepl("^(Adjusted|Crude)([[:space:]]|$)", trimmed)) next
-    tokens <- strsplit(trimmed, "[[:space:]]+")[[1L]]
-    if (length(tokens) != 11L ||
-        !identical(tokens[[4L]], "to") ||
-        !identical(tokens[[7L]], "/") ||
-        !identical(tokens[[10L]], "/")) {
-      stop(
-        sprintf("Unexpected CLI model row format: %s", trimmed),
-        call. = FALSE
+  header_indices <- which(grepl(section_pattern, lines))
+  if (length(header_indices) > 0L) {
+    start_index <- header_indices[[1L]]
+    next_banners <- which(
+      seq_along(lines) > start_index & grepl("^=== ", lines)
+    )
+    end_index <- if (length(next_banners) == 0L) {
+      length(lines)
+    } else {
+      next_banners[[1L]] - 1L
+    }
+    section_lines <- if (end_index > start_index) {
+      lines[seq.int(start_index + 1L, end_index)]
+    } else {
+      character(0)
+    }
+    for (line in section_lines) {
+      if (!grepl("^(Adjusted|Crude)[[:space:]]+", line)) next
+      tokens <- strsplit(line, "[[:space:]]+")[[1L]]
+      if (length(tokens) != 12L ||
+          !identical(tokens[[5L]], "to") ||
+          !identical(tokens[[8L]], "/") ||
+          !identical(tokens[[11L]], "/")) {
+        stop(
+          sprintf("Unexpected CLI model row format: %s", line),
+          call. = FALSE
+        )
+      }
+      rows[[length(rows) + 1L]] <- data.frame(
+        model = tokens[[1L]],
+        status = tokens[[2L]],
+        hazard_ratio = tokens[[3L]],
+        ci_95_lower = tokens[[4L]],
+        ci_95_upper = tokens[[6L]],
+        celecoxib_events = tokens[[7L]],
+        celecoxib_n = tokens[[9L]],
+        comparator_events = tokens[[10L]],
+        comparator_n = tokens[[12L]],
+        stringsAsFactors = FALSE
       )
     }
-    rows[[length(rows) + 1L]] <- data.frame(
-      model = tokens[[1L]],
-      hazard_ratio = tokens[[2L]],
-      ci_95_lower = tokens[[3L]],
-      ci_95_upper = tokens[[5L]],
-      celecoxib_events = tokens[[6L]],
-      celecoxib_n = tokens[[8L]],
-      comparator_events = tokens[[9L]],
-      comparator_n = tokens[[11L]],
-      stringsAsFactors = FALSE
-    )
   }
   if (length(rows) == 0L) {
     return(data.frame(
       model = character(0),
+      status = character(0),
       hazard_ratio = character(0),
       ci_95_lower = character(0),
       ci_95_upper = character(0),
@@ -3189,9 +3209,62 @@ run_nsaid_outcome_model_checks <- function() {
   cli_temp_root <- file.path(scratch_root, "cli-temp-root")
   dir.create(cli_temp_root, mode = "0700")
   Sys.chmod(cli_temp_root, mode = "0700")
+
+  cli_db_path <- file.path(scratch_root, "cli-smoke-fixture.duckdb")
+  assert_true(
+    file.copy(from = db_path, to = cli_db_path, overwrite = TRUE),
+    "CLI smoke fixture must copy the primary read-only fixture database."
+  )
+  Sys.chmod(cli_db_path, mode = "0644")
+  cli_connection <- DBI::dbConnect(
+    drv = duckdb::duckdb(shared_home = FALSE),
+    dbdir = cli_db_path
+  )
+  cli_smoke_statements <- c(
+    "ALTER TABLE main.person ADD COLUMN care_site_id BIGINT",
+    "ALTER TABLE main.person ADD COLUMN provider_id BIGINT",
+    paste(
+      "ALTER TABLE main.observation",
+      "ADD COLUMN value_as_concept_id INTEGER"
+    ),
+    paste(
+      "ALTER TABLE main.visit_occurrence",
+      "ADD COLUMN care_site_id BIGINT"
+    ),
+    paste(
+      "CREATE TABLE main.visit_detail (",
+      "visit_detail_id BIGINT, person_id BIGINT,",
+      "visit_detail_concept_id INTEGER,",
+      "visit_detail_start_date DATE,",
+      "visit_detail_end_date DATE,",
+      "visit_occurrence_id BIGINT, care_site_id BIGINT,",
+      "provider_id BIGINT)"
+    ),
+    paste(
+      "CREATE TABLE main.condition_era (",
+      "condition_era_id BIGINT, person_id BIGINT,",
+      "condition_concept_id INTEGER,",
+      "condition_era_start_date DATE,",
+      "condition_era_end_date DATE,",
+      "condition_occurrence_count INTEGER)"
+    )
+  )
+  tryCatch(
+    {
+      for (statement in cli_smoke_statements) {
+        DBI::dbExecute(cli_connection, statement)
+      }
+    },
+    finally = DBI::dbDisconnect(conn = cli_connection, shutdown = TRUE)
+  )
+  Sys.chmod(cli_db_path, mode = "0444")
+  assert_source_mode_read_only(cli_db_path, "CLI smoke fixture")
+  cli_hash_before <- source_md5(cli_db_path)
+  cli_snapshot_before <- read_source_snapshot(cli_db_path)
+
   cli_status <- system2(
     command = file.path(R.home("bin"), "Rscript"),
-    args = c(shQuote(script_path), shQuote(db_path)),
+    args = c(shQuote(script_path), shQuote(cli_db_path)),
     stdout = stdout_file,
     stderr = stderr_file,
     env = c(
@@ -3213,6 +3286,14 @@ run_nsaid_outcome_model_checks <- function() {
     grepl("95\\s*%", cli_stdout, perl = TRUE),
     "CLI stdout must print a 95% interval header."
   )
+  assert_true(
+    grepl("=== Sensitivity analysis:", cli_stdout, fixed = TRUE) &&
+      grepl("=== Reference analysis:", cli_stdout, fixed = TRUE),
+    paste0(
+      "CLI stdout must print both the day-46 sensitivity and 365-day ITT ",
+      "section headers."
+    )
+  )
   parsed_cli_rows <- parse_cli_model_rows(cli_stdout)
   assert_true(
     is.data.frame(parsed_cli_rows) &&
@@ -3221,6 +3302,13 @@ run_nsaid_outcome_model_checks <- function() {
     paste0(
       "CLI stdout must print exactly one labelled row each for Adjusted and Crude in order. Observed models: ",
       paste(parsed_cli_rows$model, collapse = ", ")
+    )
+  )
+  assert_true(
+    all(parsed_cli_rows$status == "OK"),
+    sprintf(
+      "CLI primary Adjusted and Crude rows must report status OK; observed: %s.",
+      paste(parsed_cli_rows$status, collapse = ", ")
     )
   )
   for (model_label in c("Adjusted", "Crude")) {
@@ -3294,6 +3382,12 @@ run_nsaid_outcome_model_checks <- function() {
       "CLI child isolated temp root must not retain DAG scratch directories, DuckDB copies or WAL files; observed: %s",
       paste(cli_remnants, collapse = ", ")
     )
+  )
+  assert_source_db_unchanged(
+    cli_db_path,
+    cli_hash_before,
+    cli_snapshot_before,
+    "CLI smoke fixture"
   )
 
   itt_result <- with_nsaid_study_population(
@@ -3378,6 +3472,142 @@ run_nsaid_outcome_model_checks <- function() {
         sum(main_result$arm_summary$n_events),
     "Day-46 landmark estimates must reflect early-bleed and short-follow-up exclusions."
   )
+
+  cli_section_comparisons <- list(
+    list(
+      label = "Day-46 sensitivity",
+      section_pattern = "^=== Sensitivity analysis:",
+      estimates = landmark_result$estimates
+    ),
+    list(
+      label = "365-day ITT",
+      section_pattern = "^=== Reference analysis:",
+      estimates = itt_result$estimates
+    )
+  )
+  for (comparison in cli_section_comparisons) {
+    section_rows <- parse_cli_model_rows(
+      cli_stdout,
+      section_pattern = comparison$section_pattern
+    )
+    assert_true(
+      is.data.frame(section_rows) &&
+        nrow(section_rows) == 2L &&
+        identical(section_rows$model, c("Adjusted", "Crude")),
+      sprintf(
+        paste0(
+          "CLI stdout must print exactly one labelled row each for Adjusted ",
+          "and Crude in order in the %s section. Observed models: %s"
+        ),
+        comparison$label,
+        paste(section_rows$model, collapse = ", ")
+      )
+    )
+    for (model_label in c("Adjusted", "Crude")) {
+      estimate_row <- comparison$estimates[
+        comparison$estimates$model == model_label, , drop = FALSE
+      ]
+      output_row <- section_rows[
+        section_rows$model == model_label, , drop = FALSE
+      ]
+      assert_true(
+        nrow(estimate_row) == 1L && nrow(output_row) == 1L,
+        sprintf(
+          paste0(
+            "CLI %s validation requires exactly one independent estimate ",
+            "and one output row for %s."
+          ),
+          comparison$label, model_label
+        )
+      )
+      independent_estimable <- (
+        is.finite(estimate_row$hazard_ratio[[1L]]) &&
+          is.finite(estimate_row$ci_95_lower[[1L]]) &&
+          is.finite(estimate_row$ci_95_upper[[1L]])
+      )
+      expected_status <- if (independent_estimable) {
+        "OK"
+      } else {
+        "UNESTIMABLE"
+      }
+      observed_status <- output_row$status[[1L]]
+      assert_true(
+        identical(observed_status, expected_status),
+        sprintf(
+          paste0(
+            "CLI %s %s status must match the independent result status ",
+            "'%s'; observed '%s'."
+          ),
+          comparison$label, model_label, expected_status, observed_status
+        )
+      )
+      if (!identical(expected_status, "OK")) {
+        assert_true(
+          identical(
+            c(
+              output_row$hazard_ratio[[1L]],
+              output_row$ci_95_lower[[1L]],
+              output_row$ci_95_upper[[1L]]
+            ),
+            c("NA", "NA", "NA")
+          ),
+          sprintf(
+            paste0(
+              "CLI %s %s UNESTIMABLE row must print NA for HR and both ",
+              "CI bounds."
+            ),
+            comparison$label, model_label
+          )
+        )
+        next
+      }
+      expected_cli_row <- c(
+        hazard_ratio = format_cli_estimate(estimate_row$hazard_ratio[[1L]]),
+        ci_95_lower = format_cli_estimate(estimate_row$ci_95_lower[[1L]]),
+        ci_95_upper = format_cli_estimate(estimate_row$ci_95_upper[[1L]]),
+        celecoxib_events = format_cli_count(
+          estimate_row$celecoxib_events[[1L]]
+        ),
+        celecoxib_n = format_cli_count(estimate_row$celecoxib_n[[1L]]),
+        comparator_events = format_cli_count(
+          estimate_row$comparator_events[[1L]]
+        ),
+        comparator_n = format_cli_count(estimate_row$comparator_n[[1L]])
+      )
+      observed_cli_row <- c(
+        hazard_ratio = output_row$hazard_ratio[[1L]],
+        ci_95_lower = output_row$ci_95_lower[[1L]],
+        ci_95_upper = output_row$ci_95_upper[[1L]],
+        celecoxib_events = output_row$celecoxib_events[[1L]],
+        celecoxib_n = output_row$celecoxib_n[[1L]],
+        comparator_events = output_row$comparator_events[[1L]],
+        comparator_n = output_row$comparator_n[[1L]]
+      )
+      assert_true(
+        identical(
+          as.character(unname(observed_cli_row)),
+          as.character(unname(expected_cli_row))
+        ),
+        sprintf(
+          paste0(
+            "CLI %s %s row must match that model's HR, both bounds and all ",
+            "count/event fields with CLI precision. Expected [%s]; ",
+            "observed [%s]."
+          ),
+          comparison$label,
+          model_label,
+          paste(
+            sprintf("%s=%s", names(expected_cli_row), expected_cli_row),
+            collapse = ", "
+          ),
+          paste(
+            sprintf("%s=%s", names(observed_cli_row), observed_cli_row),
+            collapse = ", "
+          )
+        )
+      )
+    }
+  }
 
   itt_landmark_result <- with_nsaid_study_population(
     graph = graph,
