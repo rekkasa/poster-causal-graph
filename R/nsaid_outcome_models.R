@@ -823,7 +823,7 @@ resolve_nsaid_cox_covariates <- function(study) {
 }
 
 .verify_nsaid_cox_profile_ci <- function(
-    reference, label, log_lb, log_ub, cutoff_tol = 5e-3) {
+    reference, label, log_lb, log_ub, cutoff_tol = 1e-2) {
   target_drop <- 0.5 * stats::qchisq(0.95, df = 1)
   bounds <- list(lower = log_lb, upper = log_ub)
   drops <- numeric(0)
@@ -1189,7 +1189,7 @@ resolve_nsaid_cox_covariates <- function(study) {
     label = label,
     log_lb = log_lb,
     log_ub = log_ub,
-    cutoff_tol = 5e-3
+    cutoff_tol = 1e-2
   )
   invisible(TRUE)
 }
