@@ -47,7 +47,13 @@ initiators of pooled diclofenac, naproxen, and ibuprofen, three non-steroidal
 anti-inflammatory drugs (NSAIDs). Eligible 2024 initiators with index dates up
 to `2024-12-30` were retained, and people with prior GI bleeding were eligible.
 The clinical question concerned true gastrointestinal (GI) bleeding, with death
-before bleeding treated as a competing event.
+before bleeding treated as a competing event. In the frozen simulator
+data-generating process (DGP v3), celecoxib is genuinely protective against
+true GI bleeding compared with pooled non-selective NSAIDs (**true conditional
+HR = 0.705**, log HR = -0.35; celecoxib vs. no NSAID HR = 1.49 vs.
+non-selective NSAID vs. no NSAID HR = 2.12), while older age, prior ulcer,
+comorbidities, and unmeasured confounders (`u_unobs`, `u_unobs_3`) channel
+higher-risk patients toward celecoxib.
 
 We evaluated three follow-up estimands for the first recorded GI bleed. In the
 **primary on-treatment follow-up**, risk began on day 1 of the initial
@@ -114,35 +120,58 @@ common causes `u_unobs` and `u_unobs_3`.
 
 Of 6,106 eligible initiators (3,094 celecoxib; 3,012 pooled comparator), 6,103
 contributed post-index time at risk (3 had zero days at risk: 2 celecoxib and 1
-comparator). Under primary on-treatment follow-up (median 337 days; 329.5
-celecoxib and 344.5 comparator), there were 74 first recorded GI bleeds: 39
-among 3,092 celecoxib initiators and 35 among 3,011 comparator initiators. The
-crude cause-specific hazard ratio (HR) was 1.17 (95% profile-likelihood CI
-0.74–1.86), and the 5-variable DAG-adjusted HR was 0.88 (95% profile-likelihood
-CI 0.54–1.42). The proxy `PS-stratified` HR was 0.91 (95% profile-likelihood CI
-0.56–1.47), using 111 extracted proxies (30 nonzero) with AUC 0.64, equipoise
-93.2%, and maximum |SMD| reduced from 0.42 to 0.05; the secondary 1:4
-`PS-matched` HR was 1.18 (95% CI 0.56–2.48; 31/2,442 vs 35/3,010; maximum |SMD|
-0.07).
+comparator). Baseline confounding by indication was substantial: celecoxib
+initiators were older (mean 60.7 vs. 54.5 years) and had higher recorded
+baseline prevalence of prior peptic ulcer (12.2% vs. 4.7%), hypertension (39.3%
+vs. 28.6%), CAD (18.6% vs. 13.4%), and prior GI bleeding (3.0% vs. 2.0%).
+
+Under primary on-treatment follow-up (median 337 days; 329.5 celecoxib and
+344.5 comparator), there were 74 first recorded GI bleeds: 39 among 3,092
+celecoxib initiators and 35 among 3,011 comparator initiators. Compared against
+the simulator's true protective conditional HR of 0.705, confounding by
+indication flipped the crude cause-specific hazard ratio (HR) above 1.0 to 1.17
+(95% profile-likelihood CI 0.74–1.86). Both primary adjusted estimators moved
+below 1.0 toward 0.705 and agreed closely: the compact 5-variable DAG-adjusted
+HR was 0.88 (95% profile-likelihood CI 0.54–1.42) and the proxy `PS-stratified`
+HR was 0.91 (95% profile-likelihood CI 0.56–1.47), using 111 extracted proxies
+(30 nonzero) with AUC 0.64, equipoise 93.2%, and maximum |SMD| reduced from
+0.42 to 0.05. The secondary 1:4 `PS-matched` estimator was noisier (HR 1.18,
+95% CI 0.56–2.48; maximum |SMD| 0.07) because matching discarded unmatched
+celecoxib initiators (3,092 to 2,442) and reduced events (39 to 31 vs. 35/3,010
+in the comparator).
 
 With empirical calibration under the primary on-treatment design, all 25/25
 synthetic negative controls were estimable for `PS-stratified` (empirical null
 mean 0.00, SD 0.15), yielding a calibrated HR of 0.90 (95% CI 0.52–1.58,
-`p = 0.72`). For the DAG-adjusted estimator, 14/25 controls were estimable; 11
-controls were skipped because of zero events in a covariate level
+`p = 0.72`). For the DAG-adjusted estimator, only 14/25 controls were
+estimable; 11 controls were skipped because of zero events in a covariate level
 (`zero_events_in_covariate_level` in rare binary baseline covariates), with
 empirical null mean -0.05 and SD 0.16, yielding a calibrated HR of 0.92 (95% CI
-0.52–1.64, `p = 0.78`).
+0.52–1.64, `p = 0.78`). Because both empirical nulls were centered near zero,
+calibration left point estimates nearly unchanged while widening 95% CIs;
+because synthetic negative controls capture residual systematic error shared by
+the selected controls under [EmpiricalCalibration] assumptions rather than
+GI-bleed-specific unmeasured confounding, calibration widened uncertainty
+without recovering 0.705.
 
-In the day-46 landmark sensitivity analysis (5,743 at risk after excluding 3
-zero-day entries, 7 recorded bleeds on days 1–45, and 353 subjects with fewer
-than 46 days of follow-up; 67 bleeds: 34/2,902 vs 33/2,841), estimates were
-consistent: crude HR 1.09 (0.68–1.77), DAG-adjusted HR 0.85 (0.51–1.41),
-`PS-stratified` HR 0.86 (0.52–1.42), and `PS-matched` HR 0.73 (0.29–1.78).
-Under the 365-day ITT reference (44 bleeds: 27/3,092 vs 17/3,011), point
-estimates shifted upward relative to on-treatment follow-up: crude HR 1.56
-(0.86–2.92), DAG-adjusted HR 1.08 (0.58–2.08), `PS-stratified` HR 1.14
-(0.61–2.17), and `PS-matched` HR 1.20 (0.60–2.42).
+Comparing across follow-up passes clarifies how design choices affect the
+estimates (@tbl-nsaid-results). Primary uncapped on-treatment follow-up (74
+events; adjusted HRs 0.88–0.91) stayed closest to active drug exposure. In the
+day-46 landmark sensitivity analysis (5,743 at risk after excluding 3 zero-day
+entries, 7 recorded bleeds on days 1–45, and 353 subjects with fewer than 46
+days of follow-up; 67 bleeds: 34/2,902 vs 33/2,841), dropping days 1–45 guarded
+against GP discharge coding lag misdating pre-index bleeds into post-index
+follow-up; adjusted estimates nudged slightly closer to 0.705 — crude HR 1.09
+(0.68–1.77), DAG-adjusted HR 0.85 (0.51–1.41), `PS-stratified` HR 0.86
+(0.52–1.42), and `PS-matched` HR 0.73 (0.29–1.78, with events reduced to
+21/2,313 vs 33/2,840) — confirming primary estimates were not driven by early
+coding lag. Under the 365-day ITT reference (44 bleeds: 27/3,092 vs 17/3,011),
+fewer than half of initiators remained on their initial treatment era through
+day 365 (46.7% celecoxib; 48.5% comparator); treatment discontinuation diluted
+the protective drug effect while baseline unmeasured risk differences
+persisted, shifting every estimate upward: crude HR 1.56 (0.86–2.92),
+DAG-adjusted HR 1.08 (0.58–2.08), `PS-stratified` HR 1.14 (0.61–2.17), and
+`PS-matched` HR 1.20 (0.60–2.42).
 
 | Analysis | Model | Events (Cel / Comp) | At-risk (Cel / Comp) | HR (95% CI) | Notes |
 |---|---|---|---|---|---|
@@ -161,7 +190,15 @@ estimates shifted upward relative to on-treatment follow-up: crude HR 1.56
 | 365-day ITT | PS-stratified | 27 / 17 | 3,092 / 3,011 | 1.14 (0.61–2.17) | AUC 0.64; max SMD 0.42->0.05 |
 | 365-day ITT | PS-matched (1:4) | 18 / 17 | 2,442 / 3,010 | 1.20 (0.60–2.42) | max \|SMD\| 0.07 |
 
-: Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations. {#tbl-nsaid-results tbl-colwidths="[14,18,11,16,19,22]"}
+: Summary of the three follow-up passes (Primary = uncapped on-treatment, days 1+; Day-46 = landmark sensitivity, days 46+; 365-day ITT = reference, days 1–365) and primary empirical calibrations against the simulator's true conditional HR of 0.705 (log HR = -0.35, protective for celecoxib vs. pooled non-selective NSAIDs). Confounding by indication pushes crude HRs above 1.0; 5-variable DAG adjustment and 111-proxy PS stratification move on-treatment estimates toward 0.705 (0.85–0.92), while unmeasured confounding (`u_unobs`, `u_unobs_3`), treatment discontinuation in 365-day ITT, and small event counts keep estimates attenuated and imprecise. {#tbl-nsaid-results tbl-colwidths="[14,18,11,16,19,22]"}
+
+Across all on-treatment passes, adjusted point estimates stopped around
+0.85–0.92 rather than reaching the true HR of 0.705, with wide 95% CIs spanning
+both 0.705 and 1.0. Two factors explain this pattern: (1) open backdoor paths
+through the unmeasured confounders `u_unobs` and `u_unobs_3` positively
+confound celecoxib use with GI bleeding and pull estimates upward toward 1.0,
+and (2) small event counts (74 primary bleeds; 44 in 365-day ITT) limit
+statistical precision.
 
 We also defined candidate dated phenotypes for proton pump inhibitor starts and
 GI bleed diagnoses. The definitions use simulator-specific concept sets and have
@@ -172,9 +209,11 @@ not been clinically validated.
 [CausalGraph] connects causal assumptions to the phenotype measurements used to
 implement them through an executable adjustment-to-estimation workflow. In our
 example, the saved five-variable baseline adjustment set and its bound
-phenotypes produced a DAG-adjusted on-treatment estimate for recorded GI
-bleeding, while the primary proxy PS and calibrated analyses gave similar point
-estimates with wide confidence intervals.
+phenotypes moved the on-treatment estimate from the confounded crude HR (1.17)
+toward the simulator's true protective conditional HR (0.705), yielding a
+DAG-adjusted HR (0.88) that agreed closely with 111-proxy PS stratification
+(0.91) and calibrated estimates (0.90–0.92), though all remained attenuated and
+imprecise due to unmeasured confounding and limited event counts.
 
 Limitations remain. Recorded OMOP proxies are imperfect measurements of
 baseline confounders: although the proxy set targets latent baseline
