@@ -822,6 +822,7 @@ if (!is.null(x = nsaid_summary_table)) {
 #| fig-cap: "Cause-specific hazard ratios (95% CI, log scale) for GI bleeding comparing celecoxib with pooled non-selective NSAIDs across all follow-up designs, estimators, and primary empirical calibrations. Solid vertical line marks the true conditional HR (0.705); dashed vertical line marks the null (HR = 1.0)."
 #| fig-width: 9.2
 #| fig-height: 4.45
+#| fig-dpi: 300
 #| out-width: 100%
 #| dev: ragg_png
 build_nsaid_results_plot <- function(estimates) {
