@@ -402,10 +402,26 @@ db_path <- file.path(
   params$db_dir,
   "omopsim.duckdb"
 )
-estimates_csv_path <- file.path(
+run_name <- basename(
+  path = params$db_dir
+)
+results_dir <- file.path(
+  "results",
+  run_name
+)
+results_estimates_csv_path <- file.path(
+  results_dir,
+  "nsaid_outcome_models_estimates.csv"
+)
+db_estimates_csv_path <- file.path(
   params$db_dir,
   "nsaid_outcome_models_estimates.csv"
 )
+estimates_csv_path <- if (file.exists(results_estimates_csv_path)) {
+  results_estimates_csv_path
+} else {
+  db_estimates_csv_path
+}
 
 nsaid_estimates <- NULL
 nsaid_summary_table <- NULL
@@ -420,6 +436,32 @@ if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
   nsaid_report <- run_silently(
     expr = cli_env$run_nsaid_analysis_suite(
       db_path = db_path
+    )
+  )
+  dir.create(
+    path = results_dir,
+    recursive = TRUE,
+    showWarnings = FALSE
+  )
+  cli_env$write_nsaid_analysis_outputs(
+    report = nsaid_report,
+    out_csv = results_estimates_csv_path,
+    out_nco_csv = file.path(
+      results_dir,
+      "nsaid_outcome_models_nco_audit.csv"
+    ),
+    out_summary_json = file.path(
+      results_dir,
+      "nsaid_outcome_models_summary.json"
+    )
+  )
+  readr::write_file(
+    x = cli_env$format_nsaid_analysis_report(
+      report = nsaid_report
+    ),
+    file = file.path(
+      results_dir,
+      "nsaid_outcome_models_report.txt"
     )
   )
   nsaid_estimates <- nsaid_report$estimates
@@ -765,6 +807,8 @@ if (!is.null(x = nsaid_summary_table)) {
       "*Combined results table omitted because neither ",
       "`omopsim.duckdb` nor `nsaid_outcome_models_estimates.csv` ",
       "was found in `",
+      results_dir,
+      "` or `",
       params$db_dir,
       "`.*"
     )
