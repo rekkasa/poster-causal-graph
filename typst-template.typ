@@ -1,5 +1,19 @@
 // Based on Quarto's default Typst article template; the author block is
 // customized to show numbered affiliations beneath a single line of names.
+// Define content-to-string locally for compatibility with Quarto versions
+// where definitions.typ does not provide it.
+#let content-to-string(content) = {
+  if content.has("text") {
+    content.text
+  } else if content.has("children") {
+    content.children.map(content-to-string).join("")
+  } else if content.has("body") {
+    content-to-string(content.body)
+  } else if content == [ ] {
+    " "
+  }
+}
+
 #let article(
   title: none,
   subtitle: none,
