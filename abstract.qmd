@@ -172,7 +172,8 @@ peptic ulcer (12.2% vs. 4.7%), hypertension (39.3% vs. 28.6%), CAD (18.6% vs.
 
 Under primary on-treatment follow-up (median 337 days; 74 bleeds: 39 celecoxib,
 35 comparator), confounding flipped the crude HR above 1.0 to 1.17 (95% CI
-0.74–1.86; @tbl-nsaid-results). Both primary adjusted estimators moved toward
+0.74–1.86; @tbl-nsaid-results, @fig-nsaid-results). Both primary adjusted
+estimators moved toward
 the true HR of 0.705 and agreed closely: 5-variable DAG-adjusted HR was 0.88
 (0.54–1.42) and 111-proxy `PS-stratified` HR was 0.91 (0.56–1.47; 30 nonzero
 proxies, AUC 0.64, equipoise 93.2%, max |SMD| 0.42 to 0.05). Secondary 1:4
@@ -406,6 +407,7 @@ estimates_csv_path <- file.path(
   "nsaid_outcome_models_estimates.csv"
 )
 
+nsaid_estimates <- NULL
 nsaid_summary_table <- NULL
 if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
   cli_env <- new.env(
@@ -420,9 +422,10 @@ if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
       db_path = db_path
     )
   )
+  nsaid_estimates <- nsaid_report$estimates
   day46_arm <- nsaid_report$passes$day46_sensitivity$arm_summary
   nsaid_summary_table <- format_nsaid_summary_table(
-    estimates = nsaid_report$estimates,
+    estimates = nsaid_estimates,
     day46_bleeds = sum(
       day46_arm$n_excluded_early_bleed,
       na.rm = TRUE
@@ -588,6 +591,153 @@ build_nsaid_typst_table <- function(summary_table) {
   )
 }
 
+build_nsaid_html_table <- function(summary_table) {
+  col_names <- names(summary_table)
+  col_widths <- c("12%", "21%", "11%", "15%", "16%", "25%")
+  col_aligns <- c("left", "left", "center", "center", "center", "left")
+
+  colgroup_tags <- purrr::map_chr(
+    .x = col_widths,
+    .f = function(width_val) {
+      as.character(
+        x = glue::glue(
+          "    <col style=\"width: {width_val};\">"
+        )
+      )
+    }
+  )
+  header_cells <- purrr::map2_chr(
+    .x = col_names,
+    .y = col_aligns,
+    .f = function(col_name, align_val) {
+      escaped <- htmltools::htmlEscape(
+        text = as.character(
+          x = col_name
+        )
+      )
+      as.character(
+        x = glue::glue(
+          "      <th style=\"text-align: {align_val};\">{escaped}</th>"
+        )
+      )
+    }
+  )
+
+  analysis_runs <- rle(
+    x = as.character(
+      x = summary_table$Analysis
+    )
+  )
+  group_starts <- cumsum(
+    x = c(
+      1L,
+      analysis_runs$lengths[-length(analysis_runs$lengths)]
+    )
+  )
+  group_spans <- stats::setNames(
+    object = analysis_runs$lengths,
+    nm = as.character(
+      x = group_starts
+    )
+  )
+
+  n_rows <- nrow(summary_table)
+  body_rows <- purrr::map_chr(
+    .x = seq_len(
+      length.out = n_rows
+    ),
+    .f = function(row_idx) {
+      row_key <- as.character(
+        x = row_idx
+      )
+      is_group_start <- row_key %in% names(group_spans)
+      stripe_class <- if (row_idx %% 2L == 0L) {
+        "row-even"
+      } else {
+        "row-odd"
+      }
+      row_class <- if (is_group_start && row_idx > 1L) {
+        stringr::str_c(
+          stripe_class,
+          "group-start",
+          sep = " "
+        )
+      } else {
+        stripe_class
+      }
+      analysis_td <- if (is_group_start) {
+        span <- group_spans[[row_key]]
+        label <- htmltools::htmlEscape(
+          text = as.character(
+            x = summary_table$Analysis[[row_idx]]
+          )
+        )
+        as.character(
+          x = glue::glue(
+            "      <td class=\"analysis-cell\" rowspan=\"{span}\" ",
+            "style=\"text-align: left;\">{label}</td>"
+          )
+        )
+      } else {
+        NA_character_
+      }
+      other_tds <- purrr::map2_chr(
+        .x = col_names[-1L],
+        .y = col_aligns[-1L],
+        .f = function(col_name, align_val) {
+          cell_text <- htmltools::htmlEscape(
+            text = as.character(
+              x = summary_table[[col_name]][[row_idx]]
+            )
+          )
+          as.character(
+            x = glue::glue(
+              "      <td style=\"text-align: {align_val};\">{cell_text}</td>"
+            )
+          )
+        }
+      )
+      row_cells <- if (is.na(x = analysis_td)) {
+        other_tds
+      } else {
+        c(analysis_td, other_tds)
+      }
+      stringr::str_c(
+        c(
+          as.character(
+            x = glue::glue(
+              "    <tr class=\"{row_class}\">"
+            )
+          ),
+          row_cells,
+          "    </tr>"
+        ),
+        collapse = "\n"
+      )
+    }
+  )
+
+  stringr::str_c(
+    c(
+      "<table class=\"nsaid-results-table\" ",
+      "data-quarto-disable-processing=\"true\">",
+      "  <colgroup>",
+      colgroup_tags,
+      "  </colgroup>",
+      "  <thead>",
+      "    <tr>",
+      header_cells,
+      "    </tr>",
+      "  </thead>",
+      "  <tbody>",
+      body_rows,
+      "  </tbody>",
+      "</table>"
+    ),
+    collapse = "\n"
+  )
+}
+
 if (!is.null(x = nsaid_summary_table)) {
   if (knitr::pandoc_to(fmt = "typst")) {
     knitr::raw_block(
@@ -595,6 +745,12 @@ if (!is.null(x = nsaid_summary_table)) {
         summary_table = nsaid_summary_table
       ),
       type = "typst"
+    )
+  } else if (knitr::is_html_output()) {
+    knitr::raw_html(
+      x = build_nsaid_html_table(
+        summary_table = nsaid_summary_table
+      )
     )
   } else {
     knitr::kable(
@@ -612,6 +768,350 @@ if (!is.null(x = nsaid_summary_table)) {
       params$db_dir,
       "`.*"
     )
+  )
+}
+```
+
+```{r}
+#| label: fig-nsaid-results
+#| echo: false
+#| fig-cap: "Cause-specific hazard ratios (95% CI, log scale) for GI bleeding comparing celecoxib with pooled non-selective NSAIDs across all follow-up designs, estimators, and primary empirical calibrations. Solid vertical line marks the true conditional HR (0.705); dashed vertical line marks the null (HR = 1.0)."
+#| fig-width: 9.2
+#| fig-height: 4.45
+#| out-width: 100%
+#| dev: ragg_png
+build_nsaid_results_plot <- function(estimates) {
+  analysis_levels <- c(
+    "Primary\n(days 1+)",
+    "Day-46\nlandmark",
+    "365-day\nITT"
+  )
+  analysis_map <- tibble::tibble(
+    analysis = c(
+      "primary_on_treatment",
+      "day46_sensitivity",
+      "itt_365_reference"
+    ),
+    analysis_label = factor(
+      x = analysis_levels,
+      levels = analysis_levels
+    )
+  )
+  model_levels <- c(
+    "Crude",
+    "DAG-adjusted",
+    "PS-stratified",
+    "PS-matched (1:4)",
+    "PS-stratified (calibrated)",
+    "DAG-adjusted (calibrated)"
+  )
+  model_map <- tibble::tibble(
+    model = c(
+      "Crude",
+      "Adjusted",
+      "PS-stratified",
+      "PS-matched",
+      "PS-stratified (calibrated)",
+      "Adjusted (calibrated)"
+    ),
+    model_label = factor(
+      x = model_levels,
+      levels = rev(
+        x = model_levels
+      )
+    ),
+    method_group = factor(
+      x = c(
+        "Crude",
+        "DAG-adjusted",
+        "PS-stratified",
+        "PS-matched (1:4)",
+        "PS-stratified",
+        "DAG-adjusted"
+      ),
+      levels = c(
+        "Crude",
+        "DAG-adjusted",
+        "PS-stratified",
+        "PS-matched (1:4)"
+      )
+    ),
+    calibration_group = factor(
+      x = c(
+        "Uncalibrated",
+        "Uncalibrated",
+        "Uncalibrated",
+        "Uncalibrated",
+        "Empirically calibrated",
+        "Empirically calibrated"
+      ),
+      levels = c(
+        "Uncalibrated",
+        "Empirically calibrated"
+      )
+    )
+  )
+
+  plot_data <- tibble::as_tibble(
+    x = estimates
+  ) |>
+    dplyr::filter(
+      status == "OK",
+      !is.na(x = hazard_ratio),
+      !is.na(x = ci_95_lower),
+      !is.na(x = ci_95_upper)
+    ) |>
+    dplyr::left_join(
+      y = analysis_map,
+      by = "analysis"
+    ) |>
+    dplyr::left_join(
+      y = model_map,
+      by = "model"
+    ) |>
+    dplyr::mutate(
+      hr_label = as.character(
+        x = glue::glue(
+          "{fmt_num(hazard_ratio)} ",
+          "({fmt_num(ci_95_lower)}\u2013{fmt_num(ci_95_upper)})"
+        )
+      )
+    )
+
+  ref_lines <- tibble::tibble(
+    xintercept = c(0.705, 1.0),
+    ref_label = factor(
+      x = c("True HR (0.705)", "Null (1.00)"),
+      levels = c("True HR (0.705)", "Null (1.00)")
+    )
+  )
+
+  header_annotation <- tibble::tibble(
+    analysis_label = factor(
+      x = analysis_levels[[1L]],
+      levels = analysis_levels
+    ),
+    x = 3.2,
+    y = 6.8,
+    label = "HR (95% CI)"
+  )
+
+  method_palette <- c(
+    "Crude" = "#b91c1c",
+    "DAG-adjusted" = "#0563c1",
+    "PS-stratified" = "#0f766e",
+    "PS-matched (1:4)" = "#64748b"
+  )
+
+  ggplot2::ggplot(
+    data = plot_data,
+    mapping = ggplot2::aes(
+      x = hazard_ratio,
+      y = model_label
+    )
+  ) +
+    ggplot2::geom_vline(
+      data = ref_lines |>
+        dplyr::filter(
+          ref_label == "True HR (0.705)"
+        ),
+      mapping = ggplot2::aes(
+        xintercept = xintercept,
+        linetype = ref_label
+      ),
+      color = "#0f766e",
+      linewidth = 0.65
+    ) +
+    ggplot2::geom_vline(
+      data = ref_lines |>
+        dplyr::filter(
+          ref_label == "Null (1.00)"
+        ),
+      mapping = ggplot2::aes(
+        xintercept = xintercept,
+        linetype = ref_label
+      ),
+      color = "#374151",
+      linewidth = 0.65
+    ) +
+    ggplot2::geom_linerange(
+      mapping = ggplot2::aes(
+        xmin = ci_95_lower,
+        xmax = ci_95_upper,
+        color = method_group
+      ),
+      linewidth = 0.72
+    ) +
+    ggplot2::geom_point(
+      mapping = ggplot2::aes(
+        color = method_group,
+        shape = calibration_group
+      ),
+      size = 2.8
+    ) +
+    ggplot2::geom_text(
+      mapping = ggplot2::aes(
+        x = 3.2,
+        label = hr_label
+      ),
+      hjust = 0,
+      size = 3.0,
+      color = "#1f2937"
+    ) +
+    ggplot2::geom_text(
+      data = header_annotation,
+      mapping = ggplot2::aes(
+        x = x,
+        y = y,
+        label = label
+      ),
+      hjust = 0,
+      size = 3.05,
+      fontface = "bold",
+      color = "#111827",
+      inherit.aes = FALSE
+    ) +
+    ggplot2::facet_grid(
+      rows = ggplot2::vars(analysis_label),
+      scales = "free_y",
+      space = "free_y",
+      switch = "y"
+    ) +
+    ggplot2::scale_x_log10(
+      breaks = c(0.25, 0.5, 0.705, 1.0, 1.5, 2.0, 3.0),
+      labels = c("0.25", "0.50", "0.705", "1.00", "1.50", "2.00", "3.00"),
+      limits = c(0.25, 5.7),
+      minor_breaks = NULL
+    ) +
+    ggplot2::scale_y_discrete(
+      expand = ggplot2::expansion(
+        add = c(0.55, 1.15)
+      )
+    ) +
+    ggplot2::scale_color_manual(
+      name = "Estimator",
+      values = method_palette
+    ) +
+    ggplot2::scale_shape_manual(
+      name = "Calibration",
+      values = c(
+        "Uncalibrated" = 16,
+        "Empirically calibrated" = 18
+      )
+    ) +
+    ggplot2::scale_linetype_manual(
+      name = "Reference",
+      values = c(
+        "True HR (0.705)" = "solid",
+        "Null (1.00)" = "dashed"
+      )
+    ) +
+    ggplot2::guides(
+      color = ggplot2::guide_legend(
+        order = 1,
+        nrow = 1
+      ),
+      shape = ggplot2::guide_legend(
+        order = 2,
+        nrow = 1
+      ),
+      linetype = ggplot2::guide_legend(
+        order = 3,
+        nrow = 1,
+        override.aes = list(
+          color = c("#0f766e", "#374151")
+        )
+      )
+    ) +
+    ggplot2::labs(
+      x = "Cause-specific hazard ratio (log scale; < 1 favors celecoxib)",
+      y = NULL
+    ) +
+    ggplot2::theme_minimal(
+      base_size = 10.2
+    ) +
+    ggplot2::theme(
+      panel.grid.major.y = ggplot2::element_blank(),
+      panel.grid.minor = ggplot2::element_blank(),
+      panel.grid.major.x = ggplot2::element_line(
+        color = "#e5e7eb",
+        linewidth = 0.45
+      ),
+      panel.spacing.y = ggplot2::unit(
+        x = 0.6,
+        units = "lines"
+      ),
+      strip.placement = "outside",
+      strip.background = ggplot2::element_rect(
+        fill = "#eaf0f6",
+        color = NA
+      ),
+      strip.text.y.left = ggplot2::element_text(
+        angle = 0,
+        hjust = 0,
+        face = "bold",
+        color = "#111827",
+        size = 9.2,
+        margin = ggplot2::margin(
+          t = 3,
+          r = 8,
+          b = 3,
+          l = 8
+        )
+      ),
+      axis.text.y = ggplot2::element_text(
+        color = "#1f2937",
+        size = 9.2
+      ),
+      axis.text.x = ggplot2::element_text(
+        color = "#374151",
+        size = 8.6
+      ),
+      axis.title.x = ggplot2::element_text(
+        color = "#111827",
+        size = 9.5,
+        margin = ggplot2::margin(
+          t = 6
+        )
+      ),
+      legend.position = "bottom",
+      legend.box = "vertical",
+      legend.box.just = "left",
+      legend.margin = ggplot2::margin(
+        t = 2,
+        r = 0,
+        b = 0,
+        l = 0
+      ),
+      legend.spacing.y = ggplot2::unit(
+        x = 0.05,
+        units = "lines"
+      ),
+      legend.key.height = ggplot2::unit(
+        x = 0.85,
+        units = "lines"
+      ),
+      legend.title = ggplot2::element_text(
+        face = "bold",
+        size = 8.8,
+        color = "#111827"
+      ),
+      legend.text = ggplot2::element_text(
+        size = 8.6,
+        color = "#1f2937"
+      ),
+      plot.margin = ggplot2::margin(
+        t = 4,
+        r = 6,
+        b = 4,
+        l = 4
+      )
+    )
+}
+
+if (!is.null(x = nsaid_estimates)) {
+  build_nsaid_results_plot(
+    estimates = nsaid_estimates
   )
 }
 ```

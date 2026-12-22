@@ -2,27 +2,45 @@ a {
   color: #0563c1;
 }
 
-table {
+table.nsaid-results-table {
   border-collapse: collapse;
   border-top: 2px solid #1f2937;
   border-bottom: 2px solid #1f2937;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   width: 100%;
+  margin: 0.5rem 0 1rem 0;
 }
 
-table thead th {
+table.nsaid-results-table thead th {
   background-color: #eaf0f6;
   color: #111827;
   font-weight: 600;
   border-bottom: 1.5px solid #374151;
-  padding: 0.5rem 0.6rem;
+  padding: 0.5rem 0.55rem;
+  vertical-align: bottom;
 }
 
-table tbody td {
+table.nsaid-results-table tbody td {
   border-bottom: 1px solid #e5e7eb;
-  padding: 0.45rem 0.6rem;
+  padding: 0.45rem 0.55rem;
+  vertical-align: middle;
 }
 
-table tbody tr:nth-child(even) {
+table.nsaid-results-table tbody td.analysis-cell {
+  background-color: #ffffff;
+  font-weight: 600;
+  color: #111827;
+  vertical-align: middle;
+}
+
+table.nsaid-results-table tbody tr.row-even td:not(.analysis-cell) {
   background-color: #f8fafc;
+}
+
+table.nsaid-results-table tbody tr.row-odd td:not(.analysis-cell) {
+  background-color: #ffffff;
+}
+
+table.nsaid-results-table tbody tr.group-start td {
+  border-top: 1.5px solid #6b7280;
 }
