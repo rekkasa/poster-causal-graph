@@ -19,6 +19,7 @@ execute:
   message: false
 params:
   db_dir: "simulation-output/gp-50000-20261217-v2"
+  run_analysis: false
 ---
 
 ## Background
@@ -389,7 +390,7 @@ estimates_csv_path <- file.path(
 )
 
 nsaid_summary_table <- NULL
-if (file.exists(db_path)) {
+if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
   cli_env <- new.env(
     parent = globalenv()
   )
