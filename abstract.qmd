@@ -522,7 +522,8 @@ if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
   )
   nsaid_report <- run_silently(
     expr = cli_env$run_nsaid_analysis_suite(
-      db_path = db_path
+      db_path = db_path,
+      collect_coefficients = TRUE
     )
   )
   dir.create(
@@ -540,6 +541,10 @@ if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
     out_summary_json = file.path(
       results_dir,
       "nsaid_outcome_models_summary.json"
+    ),
+    out_coefficients_csv = file.path(
+      results_dir,
+      "nsaid_outcome_models_coefficients.csv"
     )
   )
   readr::write_file(
