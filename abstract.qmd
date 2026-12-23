@@ -17,8 +17,9 @@ format:
 execute:
   warning: false
   message: false
+  cache: true
 params:
-  db_dir: "simulation-output/gp-50000-20261217-v2"
+  db_dir: "simulation-output/test"
   run_analysis: false
 ---
 
@@ -35,13 +36,44 @@ can specify, audit, and execute causal and measurement assumptions together.
 
 ## Methods
 
-[CausalGraph] supports building DAGs, querying backdoor and optimal adjustment
+[CausalGraph] supports building DAG, querying backdoor and optimal adjustment
 sets, binding OMOP concepts, [Capr] [2] cohorts, or ATLAS JSON definitions to
 nodes, and exporting or importing graphs with their bindings.
 
-We evaluated this workflow in a 50,000-person simulated general-practice OMOP
-database generated with [omopsim]/[omopsimR] [3] (`gp-50000-20261217-v2`, seed
-42). Among adults with osteoarthritis initiating treatment in 2024 (index dates
+```{r}
+#| label: count-database-persons
+#| include: false
+#| cache: false
+count_database_persons <- function(db_path) {
+  con <- DBI::dbConnect(
+    drv = duckdb::duckdb(),
+    dbdir = db_path,
+    read_only = TRUE
+  )
+  on.exit(
+    expr = DBI::dbDisconnect(conn = con, shutdown = TRUE)
+  )
+  DBI::dbGetQuery(
+    conn = con,
+    statement = "SELECT COUNT(*) AS n FROM main.person"
+  )$n[[1L]]
+}
+database_path <- file.path(
+  params$db_dir,
+  "omopsim.duckdb"
+)
+population_description <- if (file.exists(database_path)) {
+  stringr::str_c(
+    scales::comma(x = count_database_persons(db_path = database_path)),
+    "-person "
+  )
+} else {
+  ""
+}
+```
+
+We evaluated this workflow in a `r population_description`simulated general-practice OMOP
+database generated with [omopsim]/[omopsimR] [3]. Among adults with osteoarthritis initiating treatment in 2024 (index dates
 through 2024-12-30; prior gastrointestinal [GI] bleeding allowed), we compared
 celecoxib against pooled non-selective NSAIDs (diclofenac, naproxen, ibuprofen)
 for first recorded GI bleeding, treating death before bleeding as a competing
@@ -145,13 +177,14 @@ graph <- graph |>
 #| fig-width: 11
 #| fig-height: 4
 #| out-width: 100%
-#| dev: ragg_png
+#| dev: svg
 CausalGraph::plotCausalGraph(
-  causalGraph = graph
+  causalGraph = graph,
+  labelSize = 3
 ) +
   ggplot2::scale_x_continuous(
     expand = ggplot2::expansion(
-      mult = 0.25
+      mult = 0.05
     )
   )
 ```
@@ -164,15 +197,69 @@ therefore unsuitable for baseline adjustment). In the simulator-informed DAG,
 exact simulator variables yielded a valid baseline adjustment set, whereas OMOP
 records alone left backdoor paths open through `u_unobs` and `u_unobs_3`.
 
-Of 6,106 eligible initiators (3,094 celecoxib; 3,012 comparator), 6,103
-contributed time at risk (3 had zero risk days). Channeling was marked:
-celecoxib initiators were older (mean 60.7 vs. 54.5 years) with higher baseline
-peptic ulcer (12.2% vs. 4.7%), hypertension (39.3% vs. 28.6%), CAD (18.6% vs.
-13.4%), and prior GI bleeding (3.0% vs. 2.0%).
+```{r}
+#| label: cohort-description
+#| include: false
+#| cache: false
+cohort_summary_path <- "data/cohort_summary.csv"
+cohort_description <- "Cohort summary data were unavailable."
+if (file.exists(cohort_summary_path)) {
+  cohort_summary <- readr::read_csv(
+    file = cohort_summary_path,
+    show_col_types = FALSE
+  )
+  celecoxib <- cohort_summary |>
+    dplyr::filter(arm == "celecoxib")
+  comparator <- cohort_summary |>
+    dplyr::filter(arm == "non_selective_nsaid")
+  if (nrow(celecoxib) != 1L || nrow(comparator) != 1L ||
+      celecoxib$n_eligible <= 0 || comparator$n_eligible <= 0) {
+    stop("Cohort summary must contain one nonempty row per study arm.")
+  }
+  format_count <- function(x) {
+    scales::comma(
+      x = x,
+      accuracy = 1
+    )
+  }
+  format_one <- function(x) {
+    formatC(
+      x = x,
+      format = "f",
+      digits = 1
+    )
+  }
+  format_prevalence <- function(row, column) {
+    format_one(
+      x = 100 * row[[column]] / row$n_eligible
+    )
+  }
+  cohort_description <- glue::glue(
+    stringr::str_c(
+      "Of {format_count(celecoxib$n_eligible + comparator$n_eligible)} ",
+      "eligible initiators, {format_count(celecoxib$n_eligible)} received ",
+      "celecoxib and {format_count(comparator$n_eligible)} a comparator. ",
+      "For celecoxib versus comparator initiators, mean age was ",
+      "{format_one(celecoxib$mean_age_years)} versus ",
+      "{format_one(comparator$mean_age_years)} years; baseline peptic ulcer ",
+      "prevalence was {format_prevalence(celecoxib, 'n_prior_peptic_ulcer')}% ",
+      "versus {format_prevalence(comparator, 'n_prior_peptic_ulcer')}%, ",
+      "hypertension {format_prevalence(celecoxib, 'n_prior_hypertension')}% ",
+      "versus {format_prevalence(comparator, 'n_prior_hypertension')}%, ",
+      "CAD {format_prevalence(celecoxib, 'n_prior_cad')}% versus ",
+      "{format_prevalence(comparator, 'n_prior_cad')}%, and prior GI bleeding ",
+      "{format_prevalence(celecoxib, 'n_prior_gi_bleed')}% versus ",
+      "{format_prevalence(comparator, 'n_prior_gi_bleed')}%."
+    )
+  )
+}
+```
+
+`r cohort_description`
 
 Under primary on-treatment follow-up (median 337 days; 74 bleeds: 39 celecoxib,
 35 comparator), confounding flipped the crude HR above 1.0 to 1.17 (95% CI
-0.74–1.86; @tbl-nsaid-results, @fig-nsaid-results). Both primary adjusted
+0.74–1.86; @fig-nsaid-results). Both primary adjusted
 estimators moved toward
 the true HR of 0.705 and agreed closely: 5-variable DAG-adjusted HR was 0.88
 (0.54–1.42) and 111-proxy `PS-stratified` HR was 0.91 (0.56–1.47; 30 nonzero
@@ -489,11 +576,10 @@ if (isTRUE(x = params$run_analysis) && file.exists(db_path)) {
 ```
 
 ```{r}
-#| label: tbl-nsaid-results
+#| label: build-nsaid-results-table
 #| echo: false
+#| output: false
 #| dev: ragg_png
-#| tbl-cap: "Cause-specific hazard ratios for GI bleeding (celecoxib vs. pooled non-selective NSAIDs; true conditional HR = 0.705) across follow-up designs and primary empirical calibrations."
-#| tbl-colwidths: [14, 18, 11, 16, 19, 22]
 escape_typst_cell <- function(text) {
   text |>
     as.character() |>
@@ -822,9 +908,8 @@ if (!is.null(x = nsaid_summary_table)) {
 #| fig-cap: "Cause-specific hazard ratios (95% CI, log scale) for GI bleeding comparing celecoxib with pooled non-selective NSAIDs across all follow-up designs, estimators, and primary empirical calibrations. Solid vertical line marks the true conditional HR (0.705); dashed vertical line marks the null (HR = 1.0)."
 #| fig-width: 9.2
 #| fig-height: 4.45
-#| fig-dpi: 300
 #| out-width: 100%
-#| dev: ragg_png
+#| dev: svg
 build_nsaid_results_plot <- function(estimates) {
   analysis_levels <- c(
     "Primary\n(days 1+)",
