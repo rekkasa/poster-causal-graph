@@ -10,13 +10,13 @@
 # Run from the project root:
 #   Rscript scripts/fit-nsaid-outcome-models.R [db_path] \
 #     [--out-csv <path>] [--out-nco-csv <path>] \
-#     [--out-summary-json <path>]
+#     [--out-summary-json <path>] [--out-coefficients-csv <path>]
 
 .cli_usage_text <- function() {
   paste0(
     "Usage: Rscript scripts/fit-nsaid-outcome-models.R [db_path] ",
     "[--out-csv <path>] [--out-nco-csv <path>] ",
-    "[--out-summary-json <path>]"
+    "[--out-summary-json <path>] [--out-coefficients-csv <path>]"
   )
 }
 
@@ -978,11 +978,86 @@
   result
 }
 
-.cli_run_direct_models <- function(analysis, study) {
+.cli_empty_coefficients <- function() {
+  data.frame(
+    analysis = character(), model = character(), outcome = character(),
+    term = character(), coefficient = double(), stringsAsFactors = FALSE
+  )
+}
+
+.cli_coefficient_rows <- function(
+    analysis, model, outcome, coefficients, treatment_key = NULL) {
+  fail <- function(detail) {
+    .cli_abort(
+      "Coefficient export: %s/%s: %s",
+      paste(analysis, collapse = ","), paste(model, collapse = ","), detail
+    )
+  }
+  scalar <- function(x, blank = FALSE) {
+    is.character(x) && length(x) == 1L && !is.na(x) &&
+      (blank || nzchar(trimws(x)))
+  }
+  analyses <- c("primary_on_treatment", "day46_sensitivity", "itt_365_reference")
+  models <- c(
+    "propensity_score", "crude_cox", "dag_adjusted_cox",
+    "ps_stratified_cox", "ps_matched_cox",
+    "ps_stratified_calibration", "dag_adjusted_calibration"
+  )
+  if (!scalar(analysis) || !analysis %in% analyses ||
+      !scalar(model) || !model %in% models || !scalar(outcome, TRUE)) {
+    fail("invalid analysis, model, or outcome identifier.")
+  }
+  pooled <- model %in% c(
+    "propensity_score", "ps_stratified_calibration",
+    "dag_adjusted_calibration"
+  )
+  if ((pooled && outcome != "") ||
+      (!pooled && !(outcome == "gi_bleeding" ||
+        grepl("^nco:[0-9]+$", outcome)))) {
+    fail("outcome does not match model.")
+  }
+  terms <- names(coefficients)
+  if (!is.numeric(coefficients) || !is.null(dim(coefficients)) ||
+      length(coefficients) == 0L || any(!is.finite(coefficients)) ||
+      is.null(terms) || anyNA(terms) || any(!nzchar(trimws(terms))) ||
+      anyDuplicated(terms)) {
+    fail("coefficients must be finite numeric values with unique named terms.")
+  }
+  if (!is.null(treatment_key)) {
+    if (!scalar(treatment_key) || sum(terms == treatment_key) != 1L) {
+      fail("treatment key must match exactly one coefficient.")
+    }
+    terms[terms == treatment_key] <- "treatment"
+    if (anyDuplicated(terms)) {
+      fail("treatment term collides with another coefficient.")
+    }
+  }
+  if (model == "propensity_score" && !"(Intercept)" %in% terms) {
+    fail("propensity score coefficients must include (Intercept).")
+  }
+  data.frame(
+    analysis = analysis, model = model, outcome = outcome, term = terms,
+    coefficient = as.double(coefficients), stringsAsFactors = FALSE
+  )
+}
+
+.cli_call_with_coefficient_recorder <- function(
+    fit, args, record_coefficients) {
+  if (is.function(record_coefficients)) {
+    args$record_coefficients <- record_coefficients
+  }
+  do.call(fit, args)
+}
+
+.cli_run_direct_models <- function(analysis, study, record_coefficients = NULL) {
   fit_error <- NULL
   result <- tryCatch(
     {
-      analysis$fit_nsaid_outcome_models(study)
+      .cli_call_with_coefficient_recorder(
+        fit = analysis$fit_nsaid_outcome_models,
+        args = list(study = study),
+        record_coefficients = record_coefficients
+      )
     },
     error = function(error) {
       fit_error <<- error
@@ -991,7 +1066,8 @@
   )
   if (inherits(fit_error, "error")) {
     error_message <- conditionMessage(fit_error)
-    if (!.cli_is_direct_unestimability_error(error_message)) {
+    if (startsWith(error_message, "Coefficient export:") ||
+        !.cli_is_direct_unestimability_error(error_message)) {
       stop(fit_error)
     }
     estimates <- .cli_build_unestimable_direct_estimates(
@@ -1157,15 +1233,18 @@
 }
 
 .cli_run_ps_models <- function(
-    analysis, study, number_of_strata, include_matched, seed) {
+    analysis, study, number_of_strata, include_matched, seed,
+    record_coefficients = NULL) {
   fit_error <- NULL
   result <- tryCatch(
     {
-      analysis$fit_nsaid_ps_proxy_models(
-        study = study,
-        number_of_strata = number_of_strata,
-        include_matched = include_matched,
-        seed = seed
+      .cli_call_with_coefficient_recorder(
+        fit = analysis$fit_nsaid_ps_proxy_models,
+        args = list(
+          study = study, number_of_strata = number_of_strata,
+          include_matched = include_matched, seed = seed
+        ),
+        record_coefficients = record_coefficients
       )
     },
     error = function(error) {
@@ -1175,7 +1254,8 @@
   )
   if (inherits(fit_error, "error")) {
     error_message <- conditionMessage(fit_error)
-    if (!.cli_is_ps_unestimability_error(error_message)) {
+    if (startsWith(error_message, "Coefficient export:") ||
+        !.cli_is_ps_unestimability_error(error_message)) {
       stop(fit_error)
     }
     follow_up_mode <- if (!is.null(study$follow_up_mode)) {
@@ -1374,15 +1454,31 @@
 
 .cli_run_analysis_pass <- function(
     analysis, graph, db_path, proxy_settings, pass_spec,
-    number_of_strata, include_matched, seed, min_estimable) {
+    number_of_strata, include_matched, seed, min_estimable,
+    pass_key, collect_coefficients) {
   run_pass <- function(study) {
-    direct <- .cli_run_direct_models(analysis = analysis, study = study)
+    blocks <- list()
+    recorder <- NULL
+    if (collect_coefficients) {
+      recorder <- function(model, outcome, coefficients, treatment_key = NULL) {
+        block <- .cli_coefficient_rows(
+          analysis = pass_key, model = model, outcome = outcome,
+          coefficients = coefficients, treatment_key = treatment_key
+        )
+        blocks[[length(blocks) + 1L]] <<- block
+        invisible(NULL)
+      }
+    }
+    direct <- .cli_run_direct_models(
+      analysis = analysis, study = study, record_coefficients = recorder
+    )
     ps <- .cli_run_ps_models(
       analysis = analysis,
       study = study,
       number_of_strata = number_of_strata,
       include_matched = include_matched,
-      seed = seed
+      seed = seed,
+      record_coefficients = recorder
     )
 
     calibrations <- NULL
@@ -1403,13 +1499,15 @@
         )
       }
       if (identical(as.character(ps_primary$status[[1L]]), "OK")) {
-        calibration <- analysis$run_nsaid_negative_control_calibration(
-          study = study,
-          primary_estimate = ps_primary,
-          method = "ps_stratified",
-          stratum_assignments = ps$stratum_assignments,
-          stratified_population = NULL,
-          min_estimable = min_estimable
+        calibration <- .cli_call_with_coefficient_recorder(
+          fit = analysis$run_nsaid_negative_control_calibration,
+          args = list(
+            study = study, primary_estimate = ps_primary,
+            method = "ps_stratified",
+            stratum_assignments = ps$stratum_assignments,
+            stratified_population = NULL, min_estimable = min_estimable
+          ),
+          record_coefficients = recorder
         )
         calibrations$ps_stratified <- .cli_strip_calibration(calibration)
       } else {
@@ -1440,13 +1538,14 @@
         )
       }
       if (identical(as.character(adjusted_primary$status[[1L]]), "OK")) {
-        calibration <- analysis$run_nsaid_negative_control_calibration(
-          study = study,
-          primary_estimate = adjusted_primary,
-          method = "dag_adjusted",
-          stratum_assignments = NULL,
-          stratified_population = NULL,
-          min_estimable = min_estimable
+        calibration <- .cli_call_with_coefficient_recorder(
+          fit = analysis$run_nsaid_negative_control_calibration,
+          args = list(
+            study = study, primary_estimate = adjusted_primary,
+            method = "dag_adjusted", stratum_assignments = NULL,
+            stratified_population = NULL, min_estimable = min_estimable
+          ),
+          record_coefficients = recorder
         )
         calibrations$dag_adjusted <- .cli_strip_calibration(calibration)
       } else {
@@ -1464,7 +1563,7 @@
       }
     }
 
-    list(
+    result <- list(
       label = pass_spec$label,
       follow_up_mode = as.character(study$follow_up_mode),
       risk_window_start = as.integer(study$risk_window_start),
@@ -1475,6 +1574,15 @@
       matched_diagnostics = ps$matched_diagnostics,
       calibrations = calibrations
     )
+    if (collect_coefficients) {
+      result$coefficients <- if (length(blocks)) {
+        do.call(rbind, blocks)
+      } else {
+        .cli_empty_coefficients()
+      }
+      rownames(result$coefficients) <- NULL
+    }
+    result
   }
 
   analysis$with_nsaid_study_population(
@@ -1502,11 +1610,15 @@ parse_fit_outcome_args <- function(args) {
     abort_with_usage("CLI arguments must not contain blank tokens.")
   }
 
-  flag_names <- c("--out-csv", "--out-nco-csv", "--out-summary-json")
+  flag_names <- c(
+    "--out-csv", "--out-nco-csv", "--out-summary-json",
+    "--out-coefficients-csv"
+  )
   flag_values <- list(
     "--out-csv" = NULL,
     "--out-nco-csv" = NULL,
-    "--out-summary-json" = NULL
+    "--out-summary-json" = NULL,
+    "--out-coefficients-csv" = NULL
   )
   positional <- character(0)
   index <- 1L
@@ -1612,6 +1724,14 @@ parse_fit_outcome_args <- function(args) {
   out_csv <- flag_values[["--out-csv"]]
   out_nco_csv <- flag_values[["--out-nco-csv"]]
   out_summary_json <- flag_values[["--out-summary-json"]]
+  out_coefficients_csv <- flag_values[["--out-coefficients-csv"]]
+  if (is.null(out_coefficients_csv)) {
+    out_coefficients_csv <- file.path(
+      dirname(db_path),
+      paste0(tools::file_path_sans_ext(basename(db_path)),
+             "-nsaid-model-coefficients.csv")
+    )
+  }
 
   canonical_db_path <- normalizePath(db_path, mustWork = TRUE)
   canonical_outputs <- list()
@@ -1689,12 +1809,14 @@ parse_fit_outcome_args <- function(args) {
   if (!is.null(out_summary_json)) {
     validate_output_path(out_summary_json, "out_summary_json")
   }
+  validate_output_path(out_coefficients_csv, "out_coefficients_csv")
 
   list(
     db_path = db_path,
     out_csv = out_csv,
     out_nco_csv = out_nco_csv,
-    out_summary_json = out_summary_json
+    out_summary_json = out_summary_json,
+    out_coefficients_csv = out_coefficients_csv
   )
 }
 
@@ -1704,7 +1826,8 @@ run_nsaid_analysis_suite <- function(
     number_of_strata = 5L,
     include_matched = TRUE,
     seed = 42L,
-    min_estimable = 5L) {
+    min_estimable = 5L,
+    collect_coefficients = FALSE) {
   if (!is.character(db_path) || length(db_path) != 1L ||
       is.na(db_path) || !nzchar(trimws(db_path))) {
     .cli_abort("db_path must be a nonempty character scalar path.")
@@ -1741,6 +1864,10 @@ run_nsaid_analysis_suite <- function(
     .cli_abort(
       "include_matched must be a single nonmissing logical value."
     )
+  }
+  if (!is.logical(collect_coefficients) ||
+      length(collect_coefficients) != 1L || is.na(collect_coefficients)) {
+    .cli_abort("collect_coefficients must be a single nonmissing logical value.")
   }
   if (!is.numeric(seed) ||
       length(seed) != 1L ||
@@ -1823,10 +1950,20 @@ run_nsaid_analysis_suite <- function(
       number_of_strata = number_of_strata,
       include_matched = include_matched,
       seed = seed,
-      min_estimable = min_estimable
+      min_estimable = min_estimable,
+      pass_key = pass_key,
+      collect_coefficients = collect_coefficients
     )
   }
 
+  if (collect_coefficients) {
+    coefficient_tables <- lapply(passes, function(pass) pass$coefficients)
+    coefficients <- do.call(rbind, coefficient_tables)
+    rownames(coefficients) <- NULL
+    for (pass_key in names(passes)) {
+      passes[[pass_key]]$coefficients <- NULL
+    }
+  }
   primary_calibrations <- passes$primary_on_treatment$calibrations
   if (!is.list(primary_calibrations) ||
       !all(c("ps_stratified", "dag_adjusted") %in%
@@ -1850,7 +1987,7 @@ run_nsaid_analysis_suite <- function(
   )
   estimates <- build_nsaid_estimates_table(report_prefix)
   nco_audit <- build_nsaid_nco_audit_table(report_prefix)
-  list(
+  report <- list(
     provenance = provenance,
     passes = passes,
     estimates = estimates,
@@ -1858,6 +1995,8 @@ run_nsaid_analysis_suite <- function(
     nco_audit = nco_audit,
     arm_summary = passes$primary_on_treatment$arm_summary
   )
+  if (collect_coefficients) report$coefficients <- coefficients
+  report
 }
 
 .cli_p_value_from_log_hr <- function(status, log_hr, se_log_hr) {
@@ -3074,7 +3213,44 @@ write_nsaid_analysis_outputs <- function(
     report,
     out_csv = NULL,
     out_nco_csv = NULL,
-    out_summary_json = NULL) {
+    out_summary_json = NULL,
+    out_coefficients_csv = NULL) {
+  if (!is.null(out_coefficients_csv)) {
+    coefficients <- report[["coefficients"]]
+    template <- .cli_empty_coefficients()
+    if (!is.data.frame(coefficients) ||
+        !identical(names(coefficients), names(template)) ||
+        !all(vapply(coefficients[1:4], is.character, logical(1))) ||
+        !is.double(coefficients$coefficient) ||
+        anyNA(coefficients) || any(!is.finite(coefficients$coefficient)) ||
+        anyDuplicated(coefficients[1:4])) {
+      .cli_abort("Coefficient export: invalid coefficient table or duplicate key.")
+    }
+    if (nrow(coefficients) > 0L) {
+      groups <- unique(coefficients[1:3])
+      for (index in seq_len(nrow(groups))) {
+        group <- groups[index, ]
+        rows <- coefficients[
+          coefficients$analysis == group$analysis &
+            coefficients$model == group$model &
+            coefficients$outcome == group$outcome, , drop = FALSE
+        ]
+        values <- setNames(rows$coefficient, rows$term)
+        .cli_coefficient_rows(
+          analysis = group$analysis, model = group$model,
+          outcome = group$outcome, coefficients = values
+        )
+        if (endsWith(group$model, "_cox") &&
+            !"treatment" %in% rows$term) {
+          .cli_abort("Coefficient export: Cox model lacks treatment term.")
+        }
+        if (endsWith(group$model, "_calibration") &&
+            !setequal(rows$term, c("mean", "sd"))) {
+          .cli_abort("Coefficient export: invalid calibration terms.")
+        }
+      }
+    }
+  }
   written <- character(0)
   if (!is.null(out_csv)) {
     estimates_table <- build_nsaid_estimates_table(report)
@@ -3103,11 +3279,13 @@ write_nsaid_analysis_outputs <- function(
     )
   }
   if (!is.null(out_summary_json)) {
+    summary_report <- report
+    summary_report[["coefficients"]] <- NULL
     written[["out_summary_json"]] <- .cli_write_atomic(
       path = out_summary_json,
       writer_fn = function(tmp_path) {
         jsonlite::write_json(
-          x = report,
+          x = summary_report,
           path = tmp_path,
           auto_unbox = TRUE,
           pretty = TRUE,
@@ -3117,18 +3295,29 @@ write_nsaid_analysis_outputs <- function(
       }
     )
   }
+  if (!is.null(out_coefficients_csv)) {
+    written[["out_coefficients_csv"]] <- .cli_write_atomic(
+      path = out_coefficients_csv,
+      writer_fn = function(tmp_path) {
+        readr::write_csv(x = coefficients, file = tmp_path, na = "NA")
+      }
+    )
+  }
   invisible(written)
 }
 
 main <- function(args = commandArgs(trailingOnly = TRUE)) {
   parsed <- parse_fit_outcome_args(args)
-  report <- run_nsaid_analysis_suite(db_path = parsed$db_path)
+  report <- run_nsaid_analysis_suite(
+    db_path = parsed$db_path, collect_coefficients = TRUE
+  )
   cat(format_nsaid_analysis_report(report), sep = "")
   write_nsaid_analysis_outputs(
     report = report,
     out_csv = parsed$out_csv,
     out_nco_csv = parsed$out_nco_csv,
-    out_summary_json = parsed$out_summary_json
+    out_summary_json = parsed$out_summary_json,
+    out_coefficients_csv = parsed$out_coefficients_csv
   )
   invisible(report)
 }

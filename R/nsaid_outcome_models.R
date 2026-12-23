@@ -1555,7 +1555,10 @@ summarize_nsaid_cox_fit <- function(
   )
 }
 
-fit_nsaid_outcome_models <- function(study) {
+fit_nsaid_outcome_models <- function(study, record_coefficients = NULL) {
+  if (!is.null(record_coefficients) && !is.function(record_coefficients)) {
+    .nsaid_outcome_abort("record_coefficients must be NULL or a function.")
+  }
   design <- .extract_nsaid_cox_design(study)
   expected_ids <- unname(design$planned_ids)
 
@@ -1603,6 +1606,14 @@ fit_nsaid_outcome_models <- function(study) {
     follow_up_mode = design$follow_up_mode,
     risk_window_start = design$risk_window_start
   )
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = "dag_adjusted_cox",
+      outcome = "gi_bleeding",
+      coefficients = adjusted_model$outcomeModelCoefficients,
+      treatment_key = as.character(adjusted_model$outcomeModelTreatmentVarId)
+    )
+  }
 
   crude_model <- CohortMethod::fitOutcomeModel(
     population = study[["population"]],
@@ -1617,6 +1628,14 @@ fit_nsaid_outcome_models <- function(study) {
     follow_up_mode = design$follow_up_mode,
     risk_window_start = design$risk_window_start
   )
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = "crude_cox",
+      outcome = "gi_bleeding",
+      coefficients = crude_model$outcomeModelCoefficients,
+      treatment_key = as.character(crude_model$outcomeModelTreatmentVarId)
+    )
+  }
 
   estimates <- rbind(adjusted_estimate, crude_estimate)
   rownames(estimates) <- NULL

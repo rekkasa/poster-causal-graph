@@ -1932,7 +1932,16 @@
 }
 
 .nco_finalize_control_row <- function(
-    metadata, counts, values, label) {
+    metadata, counts, values, label, coefficient_model,
+    record_coefficients = NULL) {
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = coefficient_model,
+      outcome = paste0("nco:", metadata$concept_id),
+      coefficients = values$coefficients,
+      treatment_key = values$treatment_key
+    )
+  }
   usable_bound <- log(100)
   if (abs(values$log_hr) > usable_bound) {
     return(.nco_skip_row(
@@ -3030,7 +3039,8 @@
   list(ok = TRUE, reason = NA_character_, detail = NA_character_)
 }
 
-.nco_fit_ps_stratified_control <- function(nco_pop, outcome_row) {
+.nco_fit_ps_stratified_control <- function(
+    nco_pop, outcome_row, record_coefficients = NULL) {
   metadata <- .nco_outcome_metadata(outcome_row)
   counts <- .nco_extract_control_counts(
     nco_pop, require_stratum = TRUE
@@ -3216,12 +3226,15 @@
     metadata = metadata,
     counts = counts,
     values = values,
-    label = label
+    label = label,
+    coefficient_model = "ps_stratified_cox",
+    record_coefficients = record_coefficients
   )
 }
 
 .nco_fit_dag_adjusted_control <- function(
-    nco_pop, nco_cmd, resolved_map, outcome_row) {
+    nco_pop, nco_cmd, resolved_map, outcome_row,
+    record_coefficients = NULL) {
   metadata <- .nco_outcome_metadata(outcome_row)
   if (!is.list(resolved_map) ||
       !all(c("planned_ids", "planned_nodes", "binary_names") %in%
@@ -3773,7 +3786,9 @@
     metadata = metadata,
     counts = counts,
     values = values,
-    label = label
+    label = label,
+    coefficient_model = "dag_adjusted_cox",
+    record_coefficients = record_coefficients
   )
 }
 
@@ -4358,7 +4373,11 @@ run_nsaid_negative_control_calibration <- function(
     method = c("ps_stratified", "dag_adjusted"),
     stratum_assignments = NULL,
     stratified_population = NULL,
-    min_estimable = 5L) {
+    min_estimable = 5L,
+    record_coefficients = NULL) {
+  if (!is.null(record_coefficients) && !is.function(record_coefficients)) {
+    .nco_abort("record_coefficients must be NULL or a function.")
+  }
   if (is.character(method) && length(method) == 2L &&
       identical(method, c("ps_stratified", "dag_adjusted"))) {
     method <- "ps_stratified"
@@ -4689,7 +4708,8 @@ run_nsaid_negative_control_calibration <- function(
       )
       rows[[index]] <- .nco_fit_ps_stratified_control(
         nco_pop = aligned_pop,
-        outcome_row = outcome_row
+        outcome_row = outcome_row,
+        record_coefficients = record_coefficients
       )
     } else {
       .nco_verify_dag_population(
@@ -4702,7 +4722,8 @@ run_nsaid_negative_control_calibration <- function(
         nco_pop = nco_pop,
         nco_cmd = nco_cmd,
         resolved_map = resolved_map,
-        outcome_row = outcome_row
+        outcome_row = outcome_row,
+        record_coefficients = record_coefficients
       )
     }
   }
@@ -4790,6 +4811,13 @@ run_nsaid_negative_control_calibration <- function(
     .nco_abort(
       "EmpiricalCalibration::fitNull returned non-finite or invalid null parameters (mean %s, sd %s).",
       .nco_format_value(null_mean), .nco_format_value(null_sd)
+    )
+  }
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = paste0(method, "_calibration"),
+      outcome = "",
+      coefficients = c(mean = null_mean, sd = null_sd)
     )
   }
 

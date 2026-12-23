@@ -801,6 +801,11 @@ run_independent_pass <- function(
         arm_summary = study$arm_summary,
         direct = direct$estimates,
         ps = ps_result$estimates,
+        adjusted_coefficients = direct$adjusted_model$outcomeModelCoefficients,
+        adjusted_treatment = as.character(
+          direct$adjusted_model$outcomeModelTreatmentVarId
+        ),
+        ps_coefficients = attr(ps_result$ps, "metaData")$psModelCoef,
         ps_diagnostics = ps_result$ps_diagnostics,
         matched_diagnostics = ps_result$matched_diagnostics
       )
@@ -2000,6 +2005,13 @@ test_cli_argument_validation <- function(
   }
 
   parsed_positional <- parse_args(args = example_db_path)
+  default_coefficients <- file.path(
+    dirname(example_db_path),
+    paste0(
+      tools::file_path_sans_ext(basename(example_db_path)),
+      "-nsaid-model-coefficients.csv"
+    )
+  )
   assert_true(
     is.list(parsed_positional) &&
       identical(
@@ -2008,9 +2020,23 @@ test_cli_argument_validation <- function(
       ) &&
       is.null(parsed_positional$out_csv) &&
       is.null(parsed_positional$out_nco_csv) &&
-      is.null(parsed_positional$out_summary_json),
+      is.null(parsed_positional$out_summary_json) &&
+      identical(parsed_positional$out_coefficients_csv, default_coefficients),
     "Single positional db_path must parse with all optional exports NULL."
   )
+  for (bad_args in list(
+      c(example_db_path, "--out-coefficients-csv"),
+      c(example_db_path, "--out-coefficients-csv", example_db_path),
+      c(example_db_path, "--out-csv", default_coefficients),
+      c(
+        example_db_path, "--out-coefficients-csv", default_coefficients,
+        "--out-coefficients-csv", default_coefficients
+      ))) {
+    assert_true(
+      !is.null(capture_error(parse_args(args = bad_args))),
+      "Invalid or colliding coefficient output options must fail."
+    )
+  }
 
   flag_csv <- file.path(out_dir, "parse-est.csv")
   flag_nco <- file.path(out_dir, "parse-nco.csv")
@@ -2018,18 +2044,22 @@ test_cli_argument_validation <- function(
   flag_csv_equals <- file.path(out_dir, "parse-est-eq.csv")
   flag_nco_equals <- file.path(out_dir, "parse-nco-eq.csv")
   flag_json_equals <- file.path(out_dir, "parse-summary-eq.json")
+  flag_coefficients <- file.path(out_dir, "parse-coefficients.csv")
+  flag_coefficients_equals <- file.path(out_dir, "parse-coefficients-eq.csv")
 
   parsed_flags_before <- parse_args(args = c(
     "--out-csv", flag_csv,
     "--out-nco-csv", flag_nco,
     "--out-summary-json", flag_json,
+    "--out-coefficients-csv", flag_coefficients,
     example_db_path
   ))
   parsed_flags_after <- parse_args(args = c(
     example_db_path,
     paste0("--out-csv=", flag_csv_equals),
     paste0("--out-nco-csv=", flag_nco_equals),
-    paste0("--out-summary-json=", flag_json_equals)
+    paste0("--out-summary-json=", flag_json_equals),
+    paste0("--out-coefficients-csv=", flag_coefficients_equals)
   ))
   for (check in list(
       list(
@@ -2037,20 +2067,23 @@ test_cli_argument_validation <- function(
         parsed = parsed_flags_before,
         expected_csv = flag_csv,
         expected_nco = flag_nco,
-        expected_json = flag_json
+        expected_json = flag_json,
+        expected_coefficients = flag_coefficients
       ),
       list(
         label = "equals-form flags after positional db_path",
         parsed = parsed_flags_after,
         expected_csv = flag_csv_equals,
         expected_nco = flag_nco_equals,
-        expected_json = flag_json_equals
+        expected_json = flag_json_equals,
+        expected_coefficients = flag_coefficients_equals
       ))) {
     expected_db <- normalizePath(example_db_path, mustWork = TRUE)
     parsed <- check$parsed
     assert_true(
       identical(names(parsed), c(
-        "db_path", "out_csv", "out_nco_csv", "out_summary_json"
+        "db_path", "out_csv", "out_nco_csv", "out_summary_json",
+        "out_coefficients_csv"
       )),
       paste0(
         check$label,
@@ -2064,7 +2097,11 @@ test_cli_argument_validation <- function(
     for (pair in list(
         list(field = "out_csv", expected = check$expected_csv),
         list(field = "out_nco_csv", expected = check$expected_nco),
-        list(field = "out_summary_json", expected = check$expected_json))) {
+        list(field = "out_summary_json", expected = check$expected_json),
+        list(
+          field = "out_coefficients_csv",
+          expected = check$expected_coefficients
+        ))) {
       assert_true(
         identical(
           normalizePath(parsed[[pair$field]], mustWork = FALSE),
@@ -2224,7 +2261,8 @@ test_cli_argument_validation <- function(
   symlink_db_specs <- list(
     list(flag = "--out-csv", name = "symlink-to-db-csv.csv"),
     list(flag = "--out-nco-csv", name = "symlink-to-db-nco.csv"),
-    list(flag = "--out-summary-json", name = "symlink-to-db-summary.json")
+    list(flag = "--out-summary-json", name = "symlink-to-db-summary.json"),
+    list(flag = "--out-coefficients-csv", name = "symlink-to-db-coef.csv")
   )
   for (spec in symlink_db_specs) {
     link_path <- file.path(out_dir, spec$name)
@@ -3927,6 +3965,70 @@ test_unestimability_and_integrity <- function(
     seed = 42L,
     min_estimable = 5L
   )
+  original_direct <- fake_env$fit_nsaid_outcome_models
+  original_ps <- fake_env$fit_nsaid_ps_proxy_models
+  fake_env$fit_nsaid_outcome_models <- function(study, record_coefficients) {
+    record_coefficients(
+      model = "dag_adjusted_cox", outcome = "gi_bleeding",
+      coefficients = c("123" = -0.2, "456" = 0.3),
+      treatment_key = "123"
+    )
+    stop(stat_direct_message, call. = FALSE)
+  }
+  fake_env$fit_nsaid_ps_proxy_models <- function(
+      study, number_of_strata, include_matched, seed, record_coefficients) {
+    record_coefficients(
+      model = "propensity_score", outcome = "",
+      coefficients = c("(Intercept)" = 0.2, "456" = 0)
+    )
+    stop(stat_ps_message, call. = FALSE)
+  }
+  partial_report <- suite(
+    db_path = rich_db_path, analysis_env = fake_env,
+    include_matched = FALSE, collect_coefficients = TRUE
+  )
+  fake_env$fit_nsaid_outcome_models <- original_direct
+  fake_env$fit_nsaid_ps_proxy_models <- original_ps
+  assert_true(
+    nrow(partial_report$coefficients) == 12L &&
+      all(partial_report$coefficients$model %in%
+        c("dag_adjusted_cox", "propensity_score")) &&
+      sum(
+        partial_report$coefficients$model == "propensity_score" &
+          partial_report$coefficients$term == "456" &
+          partial_report$coefficients$coefficient == 0
+      ) == 3L &&
+      identical(
+        partial_report$estimates$status[
+          partial_report$estimates$model != "PS-matched"
+        ],
+        report$estimates$status[report$estimates$model != "PS-matched"]
+      ),
+    "Partial fits must retain validated coefficients and unchanged diagnostics."
+  )
+  delivered <- NULL
+  range_row <- .nco_finalize_control_row(
+    metadata = list(outcome_id = 1L, concept_id = 9001L, concept_name = "NCO"),
+    counts = list(
+      celecoxib_n = 10L, celecoxib_events = 2L,
+      comparator_n = 10L, comparator_events = 1L
+    ),
+    values = list(
+      log_hr = 5, coefficients = c("123" = 5), treatment_key = "123"
+    ),
+    label = "Control", coefficient_model = "ps_stratified_cox",
+    record_coefficients = function(model, outcome, coefficients, treatment_key) {
+      delivered <<- list(
+        model = model, outcome = outcome, coefficients = coefficients,
+        treatment_key = treatment_key
+      )
+    }
+  )
+  assert_true(
+    range_row$status == "SKIPPED" && delivered$outcome == "nco:9001" &&
+      identical(delivered$coefficients, c("123" = 5)),
+    "Range-only exclusion must still deliver verified coefficients."
+  )
   assert_true(
     is.list(report) &&
       identical(
@@ -4340,6 +4442,19 @@ test_real_cli_unestimable_scenario <- function(
     label = "real-unestimable"
   )
   assert_cli_success(result, "Real unestimable CLI scenario")
+  one_arm_coefficients <- readr::read_csv(
+    file = file.path(
+      dirname(unestimable_db_path),
+      "ps-one-arm-events-nsaid-model-coefficients.csv"
+    ),
+    col_types = "ccccd",
+    na = character(),
+    show_col_types = FALSE
+  )
+  assert_true(
+    !any(grepl("_cox$|_calibration$", one_arm_coefficients$model)),
+    "Unverified one-arm models must not have coefficient rows."
+  )
   assert_true(
     setequal(
       list.files(out_dir, all.files = TRUE, no.. = TRUE),
@@ -4690,6 +4805,23 @@ test_insufficient_controls_cli <- function(
     label = "insufficient-controls"
   )
   assert_cli_success(result, "Insufficient-controls CLI")
+  insufficient_coefficients <- readr::read_csv(
+    file = file.path(
+      dirname(insufficient_db_path),
+      "nco-three-estimable-nsaid-model-coefficients.csv"
+    ),
+    col_types = "ccccd",
+    na = character(),
+    show_col_types = FALSE
+  )
+  assert_true(
+    all(c("ps_stratified_cox", "dag_adjusted_cox") %in%
+      insufficient_coefficients$model[
+        startsWith(insufficient_coefficients$outcome, "nco:")
+      ]) &&
+      !any(endsWith(insufficient_coefficients$model, "_calibration")),
+    "Verified controls must remain even when calibration is insufficient."
+  )
   sections <- extract_report_sections(
     result$stdout,
     "Insufficient-controls CLI"
@@ -4941,6 +5073,9 @@ test_older_pre_stage1_cli <- function(
     !file.exists(should_not_exist_csv) &&
       !file.exists(should_not_exist_nco) &&
       !file.exists(should_not_exist_json) &&
+      !file.exists(file.path(
+        fixture_dir, "older-pre-stage1-nsaid-model-coefficients.csv"
+      )) &&
       length(list.files(out_dir, all.files = TRUE, no.. = TRUE)) == 0L,
     "Failed older-database run must not create partial output files."
   )
@@ -5011,6 +5146,32 @@ run_fit_nsaid_outcome_model_checks <- function() {
     out_dir = arg_out_dir,
     example_db_path = arg_db_path
   )
+  coefficient_rows <- get(".cli_coefficient_rows", envir = cli_env)
+  empty_coefficients <- get(".cli_empty_coefficients", envir = cli_env)()
+  write_outputs <- get("write_nsaid_analysis_outputs", envir = cli_env)
+  header_path <- file.path(arg_out_dir, "empty-coefficients.csv")
+  write_outputs(
+    report = list(coefficients = empty_coefficients),
+    out_coefficients_csv = header_path
+  )
+  assert_true(
+    identical(
+      readLines(header_path),
+      "analysis,model,outcome,term,coefficient"
+    ),
+    "Empty coefficient output must contain the header."
+  )
+  assert_true(
+    !is.null(capture_error(coefficient_rows(
+      analysis = "primary_on_treatment", model = "crude_cox",
+      outcome = "gi_bleeding", coefficients = c("1" = 1, treatment = 2),
+      treatment_key = "1"
+    ))) &&
+      !is.null(capture_error(write_outputs(
+        report = list(), out_coefficients_csv = header_path
+      ))),
+    "Duplicate treatment names and missing coefficient tables must fail."
+  )
 
   graph <- build_review_causal_graph()
   proxy_settings <- create_nsaid_proxy_covariate_settings()
@@ -5038,12 +5199,14 @@ run_fit_nsaid_outcome_model_checks <- function() {
   rich_csv <- file.path(rich_out_dir, "estimates.csv")
   rich_nco <- file.path(rich_out_dir, "nco_audit.csv")
   rich_json <- file.path(rich_out_dir, "summary.json")
+  rich_coefficients_path <- file.path(rich_out_dir, "coefficients.csv")
   rich_cli <- run_fit_cli(
     args = c(
       rich_db_path,
       "--out-csv", rich_csv,
       "--out-nco-csv", rich_nco,
-      "--out-summary-json", rich_json
+      "--out-summary-json", rich_json,
+      "--out-coefficients-csv", rich_coefficients_path
     ),
     scratch_root = scratch_root,
     label = "rich-three-pass"
@@ -5052,7 +5215,7 @@ run_fit_nsaid_outcome_model_checks <- function() {
   assert_true(
     setequal(
       list.files(rich_out_dir, all.files = TRUE, no.. = TRUE),
-      c("estimates.csv", "nco_audit.csv", "summary.json")
+      c("estimates.csv", "nco_audit.csv", "summary.json", "coefficients.csv")
     ),
     paste0(
       "Rich CLI must write only the three requested artifacts with no ",
@@ -5106,6 +5269,72 @@ run_fit_nsaid_outcome_model_checks <- function() {
     day46_sensitivity = independent_day46,
     itt_365_reference = independent_itt
   )
+  rich_coefficients <- readr::read_csv(
+    file = rich_coefficients_path,
+    col_types = "ccccd",
+    na = character(),
+    show_col_types = FALSE
+  )
+  assert_true(
+    identical(
+      names(rich_coefficients),
+      c("analysis", "model", "outcome", "term", "coefficient")
+    ) &&
+      !anyDuplicated(rich_coefficients[1:4]) &&
+      setequal(unique(rich_coefficients$analysis), names(independent)),
+    "Coefficient export must have the contracted keys and all passes."
+  )
+  for (pass_key in names(independent)) {
+    ref <- independent[[pass_key]]
+    for (mapping in list(
+        c("dag_adjusted_cox", "Adjusted"),
+        c("crude_cox", "Crude"),
+        c("ps_stratified_cox", "PS-stratified"),
+        c("ps_matched_cox", "PS-matched"))) {
+      estimates <- if (mapping[[1L]] %in%
+        c("dag_adjusted_cox", "crude_cox")) ref$direct else ref$ps
+      estimate <- estimates[estimates$model == mapping[[2L]], , drop = FALSE]
+      rows <- rich_coefficients[
+        rich_coefficients$analysis == pass_key &
+          rich_coefficients$model == mapping[[1L]] &
+          rich_coefficients$outcome == "gi_bleeding" &
+          rich_coefficients$term == "treatment", , drop = FALSE
+      ]
+      if (!"status" %in% names(estimate) ||
+          estimate$status[[1L]] == "OK") {
+        assert_true(
+          nrow(rows) == 1L &&
+            isTRUE(all.equal(rows$coefficient, estimate$log_hr)),
+          paste("GI treatment coefficient differs:", pass_key, mapping[[1L]])
+        )
+      } else {
+        assert_true(nrow(rows) == 0L, "Unverified GI model must not be exported.")
+      }
+    }
+    for (model in c("dag_adjusted_cox", "propensity_score")) {
+      expected <- if (model == "dag_adjusted_cox") {
+        values <- ref$adjusted_coefficients
+        names(values)[names(values) == ref$adjusted_treatment] <- "treatment"
+        values
+      } else {
+        ref$ps_coefficients
+      }
+      rows <- rich_coefficients[
+        rich_coefficients$analysis == pass_key &
+          rich_coefficients$model == model &
+          rich_coefficients$outcome == if (model == "propensity_score") {
+            ""
+          } else {
+            "gi_bleeding"
+          }, , drop = FALSE
+      ]
+      assert_true(
+        identical(rows$term, names(expected)) &&
+          isTRUE(all.equal(rows$coefficient, as.double(expected))),
+        paste("Coefficient export differs from independent fit:", pass_key, model)
+      )
+    }
+  }
 
   verify_cli_model_rows(
     section_lines = rich_sections$sections$primary_on_treatment,
@@ -5152,13 +5381,51 @@ run_fit_nsaid_outcome_model_checks <- function() {
     independent = independent,
     label = "Rich three-pass CLI"
   )
+  for (method in c("ps_stratified", "dag_adjusted")) {
+    ok_controls <- rich_audit[
+      rich_audit$calibration_method == method & rich_audit$status == "OK",
+      , drop = FALSE
+    ]
+    for (index in seq_len(nrow(ok_controls))) {
+      control <- ok_controls[index, ]
+      rows <- rich_coefficients[
+        rich_coefficients$analysis == "primary_on_treatment" &
+          rich_coefficients$model == paste0(method, "_cox") &
+          rich_coefficients$outcome == paste0("nco:", control$concept_id),
+        , drop = FALSE
+      ]
+      assert_true(
+        sum(rows$term == "treatment") == 1L &&
+          isTRUE(all.equal(
+            rows$coefficient[rows$term == "treatment"],
+            control$log_hr
+          )) &&
+          (method != "dag_adjusted" || nrow(rows) == 6L),
+        "Control coefficients must match the audit and include covariates."
+      )
+    }
+    calibration <- independent_primary[[if (method == "ps_stratified") {
+      "cal_ps"
+    } else {
+      "cal_dag"
+    }]]
+    rows <- rich_coefficients[
+      rich_coefficients$model == paste0(method, "_calibration"),
+      , drop = FALSE
+    ]
+    assert_true(
+      identical(rows$term, c("mean", "sd")) &&
+        isTRUE(all.equal(rows$coefficient, as.double(calibration$null))),
+      "Calibration coefficients must match the independently fitted null."
+    )
+  }
 
   summary_json <- jsonlite::fromJSON(
     txt = rich_json,
     simplifyVector = TRUE
   )
   assert_true(
-    is.list(summary_json) &&
+    is.list(summary_json) && !"coefficients" %in% names(summary_json) &&
       all(c("provenance", "passes", "estimates", "calibrations") %in%
             names(summary_json)),
     paste0(
@@ -5287,6 +5554,20 @@ run_fit_nsaid_outcome_model_checks <- function() {
     label = "rich-positional-only"
   )
   assert_cli_success(positional_cli, "Rich positional-only CLI")
+  default_coefficients_path <- file.path(
+    dirname(rich_db_path),
+    paste0(
+      tools::file_path_sans_ext(basename(rich_db_path)),
+      "-nsaid-model-coefficients.csv"
+    )
+  )
+  assert_true(
+    identical(
+      readLines(default_coefficients_path),
+      readLines(rich_coefficients_path)
+    ),
+    "Default coefficient export must match the explicit export."
+  )
   positional_sections <- extract_report_sections(
     positional_cli$stdout,
     "Rich positional-only CLI"
@@ -5298,9 +5579,17 @@ run_fit_nsaid_outcome_model_checks <- function() {
     ),
     "Positional-only CLI must still run all three analysis passes."
   )
+  fixture_fingerprint_after_positional <- fingerprint_tree(
+    fixture_dir, recursive = TRUE
+  )
+  fixture_fingerprint_after_positional <- fixture_fingerprint_after_positional[
+    fixture_fingerprint_after_positional$relative !=
+      basename(default_coefficients_path), , drop = FALSE
+  ]
+  rownames(fixture_fingerprint_after_positional) <- NULL
   assert_true(
     identical(
-      fingerprint_tree(fixture_dir, recursive = TRUE),
+      fixture_fingerprint_after_positional,
       fixture_fingerprint_before_positional
     ) &&
       identical(

@@ -2849,7 +2849,11 @@ assert_no_instrument_or_exposure_covariates <- function(
 }
 
 fit_nsaid_ps_proxy_models <- function(
-    study, number_of_strata = 5L, include_matched = TRUE, seed = 42L) {
+    study, number_of_strata = 5L, include_matched = TRUE, seed = 42L,
+    record_coefficients = NULL) {
+  if (!is.null(record_coefficients) && !is.function(record_coefficients)) {
+    .ps_abort("record_coefficients must be NULL or a function.")
+  }
   if (!is.numeric(number_of_strata) ||
       length(number_of_strata) != 1L ||
       is.na(number_of_strata) ||
@@ -3061,6 +3065,13 @@ fit_nsaid_ps_proxy_models <- function(
       "Propensity-score metadata psModelCoef must contain a finite numeric coefficient vector including the intercept."
     )
   }
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = "propensity_score",
+      outcome = "",
+      coefficients = ps_model_coef
+    )
+  }
   n_nonzero_ps_coefficients <- as.integer(sum(ps_model_coef[-1L] != 0))
   ps_prior_variance <- ps_metadata$psModelPriorVariance
   if (!is.numeric(ps_prior_variance) ||
@@ -3157,6 +3168,17 @@ fit_nsaid_ps_proxy_models <- function(
     balance_summary = balance_strat_summary,
     equipoise_fraction = equipoise_fraction
   )
+  if (!is.null(record_coefficients)) {
+    record_coefficients(
+      model = "ps_stratified_cox",
+      outcome = "gi_bleeding",
+      coefficients = stratified_model$outcomeModelCoefficients,
+      treatment_key = format(
+        stratified_model$outcomeModelTreatmentVarId,
+        trim = TRUE, scientific = FALSE
+      )
+    )
+  }
 
   if (!isTRUE(include_matched)) {
     estimates <- stratified_estimate
@@ -3188,6 +3210,17 @@ fit_nsaid_ps_proxy_models <- function(
     rownames(estimates) <- NULL
     matched_model <- matched_result$matched_model
     matched_diagnostics <- matched_result$diagnostics
+  }
+  if (!is.null(record_coefficients) && !is.null(matched_model)) {
+    record_coefficients(
+      model = "ps_matched_cox",
+      outcome = "gi_bleeding",
+      coefficients = matched_model$outcomeModelCoefficients,
+      treatment_key = format(
+        matched_model$outcomeModelTreatmentVarId,
+        trim = TRUE, scientific = FALSE
+      )
+    )
   }
 
   ps_diagnostics <- list(

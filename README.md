@@ -307,7 +307,8 @@ Rscript scripts/fit-nsaid-outcome-models.R \
   simulation-output/gp-50000-20261217-v2/omopsim.duckdb \
   --out-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_estimates.csv \
   --out-nco-csv simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_nco_audit.csv \
-  --out-summary-json simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_summary.json
+  --out-summary-json simulation-output/gp-50000-20261217-v2/nsaid_outcome_models_summary.json \
+  --out-coefficients-csv simulation-output/gp-50000-20261217-v2/nsaid_model_coefficients.csv
 ```
 
 These example commands target the retained reference paths. Generation requires
@@ -317,8 +318,8 @@ database and export paths accordingly) before rerunning. The CLI export flags
 can replace existing files at the paths given; choose fresh export paths if you
 want to preserve the retained reference artifacts.
 
-The positional-only form runs the same analysis and prints the report without
-writing files:
+The positional-only form runs the same analysis, prints the report, and writes
+`omopsim-nsaid-model-coefficients.csv` beside the database:
 
 ```sh
 Rscript scripts/fit-nsaid-outcome-models.R \
@@ -332,11 +333,20 @@ variable-ratio PS-matched models (up to 1:4, 0.2 standardized-logit caliper),
 and both primary negative-control empirical calibrations;
 day-46 landmark sensitivity (days 46+, excluding zero-risk entries, recorded
 days-1–45 bleeds, and `< 46`-day follow-up); and the 365-day ITT reference
-(days 1–365). Positional-only invocation writes zero files, and every analysis
-runs against private temporary copies of the database without modifying the
-source file. Optional `--out-csv`, `--out-nco-csv`, and `--out-summary-json`
+(days 1–365). Every analysis runs against private temporary copies of the
+database without modifying the source file. Optional `--out-csv`,
+`--out-nco-csv`, and `--out-summary-json`
 flags atomically export estimates, the NCO audit, and the provenance summary
-JSON. Older pre-Stage-1 databases lacking `results.cohort_on_treatment` and
+JSON. The coefficient CSV is always written atomically, defaulting to the
+database filename without its final extension followed by
+`-nsaid-model-coefficients.csv`; use `--out-coefficients-csv` to override it.
+Its columns are `analysis`, `model`, `outcome`, `term`, and `coefficient`.
+Outcomes are blank for propensity scores and pooled calibrations; negative
+controls use `nco:<concept_id>` to join to the audit. Coefficients are on
+the fitted PS log-odds or Cox log-hazard scale (with original covariate
+scaling), or are empirical-null mean and standard deviation on the
+log-effect scale. Older pre-Stage-1 databases lacking
+`results.cohort_on_treatment` and
 `results.nsaid_on_treatment` fail closed with an actionable error requesting
 regeneration with the updated generator or an explicit
 `follow_up_mode = "itt_365"`.
@@ -448,7 +458,7 @@ correct, not just `tests/check-causal-graphs.R`.
 | [`R/nsaid_outcome_models.R`](R/nsaid_outcome_models.R) | 5-covariate DAG-adjusted and crude unpenalized Breslow Cox models with identifiability and profile-CI verification |
 | [`R/nsaid_ps_proxies.R`](R/nsaid_ps_proxies.R) | Pre-index observable proxy covariates, Z-bias instrument/NSAID guards, L1 PS, balance, 5-stratum and variable-ratio (up to 1:4) matched Cox models with a 0.2 standardized-logit caliper |
 | [`R/nsaid_negative_controls.R`](R/nsaid_negative_controls.R) | Synthetic negative-control discovery, collision-safe ephemeral staging, `ps_stratified`/`dag_adjusted` NCO estimation, and `EmpiricalCalibration` null/CI/p-value calibration |
-| [`scripts/fit-nsaid-outcome-models.R`](scripts/fit-nsaid-outcome-models.R) | Integrated 3-pass CLI (primary on-treatment + dual calibrations, day-46 landmark, 365-day ITT) with optional CSV/JSON export |
+| [`scripts/fit-nsaid-outcome-models.R`](scripts/fit-nsaid-outcome-models.R) | Integrated 3-pass CLI with coefficient CSV and optional estimates, audit, and JSON exports |
 | [`tests/check-causal-graphs.R`](tests/check-causal-graphs.R) | Graph and diagnostic checks |
 | [`tests/check-causal-graph-generation.R`](tests/check-causal-graph-generation.R) | Graph-review cohort-generation checks |
 | [`tests/check-simulated-cohorts.R`](tests/check-simulated-cohorts.R) | Recorded-cohort and summary fixture checks |
